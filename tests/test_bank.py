@@ -5,7 +5,7 @@ All cartola rows are synthetic (fake account numbers, ids and amounts).
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -17,7 +17,12 @@ from rendiciones.bank import BankError, BankMovement
 from rendiciones.bank import cartola as ct
 from rendiciones.bank.fake import FakeBankClient
 from rendiciones.bank.matching import Expected, glosa_matches, match_transfers
-from rendiciones.bank.settings import BankSettings, BankSettingsStore, validate
+from rendiciones.bank.settings import (
+    DEFAULT_WAIT_DAYS,
+    BankSettings,
+    BankSettingsStore,
+    validate,
+)
 from rendiciones.services import RendicionService
 from rendiciones.workflow import Workflow, check, progress
 
@@ -287,7 +292,7 @@ def test_pipeline_marks_overdue_abono(
 ) -> None:
     """Past the wait window without the transfer, the node reads "No llegó"."""
     run(service, FakeBankClient([movement(16800, TODAY, COLMENA_GLOSA, "c")]))
-    later = datetime(TODAY.year + 1, 1, 1, tzinfo=UTC)
+    later = datetime.now(UTC) + timedelta(days=DEFAULT_WAIT_DAYS + 1)
     mocker.patch("rendiciones.pipeline.utcnow", return_value=later)
 
     report = run(service, FakeBankClient())
