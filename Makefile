@@ -2,6 +2,7 @@ UV      ?= uv
 RUN     := $(UV) run rendiciones
 PORTAL  := colmena
 ARGS    :=
+TY_ARGS :=
 
 .DEFAULT_GOAL := help
 .PHONY: help install serve demo dry-run run monitor login accounts status list bank-check \
@@ -55,8 +56,8 @@ format: ## Corrige lint y formatea
 	$(UV) run ruff check --fix
 	$(UV) run ruff format
 
-typecheck: ## Revisa tipos con mypy
-	$(UV) run mypy src scripts
+typecheck: ## Revisa tipos con ty
+	$(UV) run ty check $(TY_ARGS)
 
 privacy: ## Revisa que no haya datos personales
 	$(UV) run --no-project python scripts/check_personal_data.py
@@ -64,5 +65,5 @@ privacy: ## Revisa que no haya datos personales
 check: lint typecheck privacy test ## Corre lint, tipos, privacidad y tests
 
 clean: ## Borra cachés
-	rm -rf .pytest_cache .mypy_cache .ruff_cache
+	rm -rf .pytest_cache .ruff_cache
 	find src tests -name __pycache__ -type d -prune -exec rm -rf {} +

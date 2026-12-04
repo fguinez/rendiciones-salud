@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -16,16 +17,16 @@ CLINIC = "77654321-7"
 THERAPIST = "22333444-K"
 
 
-def boleta(doc_id: int, **kwargs: object) -> GroupItem:
+def boleta(doc_id: int, **kwargs: Any) -> GroupItem:
     """A boleta electrónica item with sensible synthetic defaults."""
-    defaults: dict[str, object] = {
+    defaults: dict[str, Any] = {
         "doc_type": DocType.BOLETA_ELECTRONICA,
         "provider_rut": LAB,
         "patient_rut": PATIENT,
         "fecha": date(2026, 10, 3),
     }
     defaults.update(kwargs)
-    return GroupItem(doc_id=doc_id, **defaults)  # type: ignore[arg-type]
+    return GroupItem(doc_id=doc_id, **defaults)
 
 
 def test_same_folio_groups_together() -> None:
@@ -110,9 +111,9 @@ def test_folder_hint_respects_conflicts(other: GroupItem) -> None:
     assert len(groups) == 2
 
 
-def honorarios(doc_id: int, day: int, **kwargs: object) -> GroupItem:
+def honorarios(doc_id: int, day: int, **kwargs: Any) -> GroupItem:
     """A weekly boleta de honorarios from the same therapist, uploaded in one folder."""
-    defaults: dict[str, object] = {
+    defaults: dict[str, Any] = {
         "doc_type": DocType.BOLETA_HONORARIOS,
         "folder": "terapia",
         "provider_rut": THERAPIST,
@@ -121,7 +122,7 @@ def honorarios(doc_id: int, day: int, **kwargs: object) -> GroupItem:
         "tipo_prestacion": TipoPrestacion.OTROS_PROFESIONALES,
     }
     defaults.update(kwargs)
-    return GroupItem(doc_id=doc_id, **defaults)  # type: ignore[arg-type]
+    return GroupItem(doc_id=doc_id, **defaults)
 
 
 @pytest.mark.parametrize(

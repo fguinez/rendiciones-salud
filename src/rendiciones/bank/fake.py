@@ -16,7 +16,9 @@ class FakeBankClient:
 
     name = "fake-bank"
 
-    def __init__(self, movements: Sequence[BankMovement] = (), fail: Exception | None = None):
+    def __init__(
+        self, movements: Sequence[BankMovement] = (), fail: Exception | None = None
+    ) -> None:
         self.movements = list(movements)
         self.fail = fail
         self.reads = 0

@@ -19,13 +19,13 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from playwright.sync_api import (
@@ -35,6 +35,7 @@ from playwright.sync_api import (
     Page,
     Request,
     Response,
+    StorageState,
     sync_playwright,
 )
 
@@ -378,7 +379,7 @@ class BancoChileClient:
             viewport={"width": 1366, "height": 768},
             locale="es-CL",
             timezone_id="America/Santiago",
-            storage_state=state,  # type: ignore[arg-type]
+            storage_state=cast("StorageState | None", state),
         )
         context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -445,7 +446,7 @@ class BancoChileClient:
         logger.info("bancochile: logged in")
 
     @contextmanager
-    def _session(self, credential: Credential) -> Iterator[Page]:
+    def _session(self, credential: Credential) -> Generator[Page]:
         with sync_playwright() as playwright:
             kwargs: dict[str, Any] = {"headless": self.headless}
             if self.channel:

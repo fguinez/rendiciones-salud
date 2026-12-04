@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 PORTALS_DIR = Path(__file__).parent / "fixtures" / "portals"
 TOKEN = "tok-fixture-123"
@@ -83,7 +83,10 @@ def _rut_clean(value: str) -> str:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: _Server
+    @property
+    def state(self) -> PortalState:
+        """The fixture state of the server handling this request."""
+        return cast(_Server, self.server).state
 
     def log_message(self, format: str, *args: Any) -> None:
         """Silence the default stderr logging."""
@@ -103,7 +106,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, (PORTALS_DIR / relative).read_bytes(), "text/html; charset=utf-8")
 
     def _state_js(self, which: str) -> None:
-        state = self.server.state
+        state = self.state
         if which == "colmena":
             data = {
                 "expired": state.colmena_expired,
@@ -133,7 +136,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
-        state = self.server.state
+        state = self.state
         if path == "/afiliados/state.js":
             self._state_js("colmena")
         elif path in ("/afiliados/", "/afiliados/index.html"):
@@ -169,7 +172,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def _login(self, path: str, body: bytes) -> None:
-        state = self.server.state
+        state = self.state
         data = json.loads(body or b"{}")
         portal = "colmena" if path == "/login" else "chubb"
         state.logins.append(portal)
@@ -195,7 +198,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"codigoRetorno": 0})
 
     def _reembolsos(self) -> dict[int, list[dict[str, Any]]]:
-        state = self.server.state
+        state = self.state
         if state.colmena_reembolsos is not None:
             return state.colmena_reembolsos
         return {
@@ -207,7 +210,7 @@ class _Handler(BaseHTTPRequestHandler):
         }
 
     def _authorized(self) -> bool:
-        if self.server.state.colmena_expired or self.headers.get("X-Auth-Token") != TOKEN:
+        if self.state.colmena_expired or self.headers.get("X-Auth-Token") != TOKEN:
             self._json({"code": 401, "message": "unauthorized"}, 401)
             return False
         return True
@@ -231,14 +234,14 @@ class _Handler(BaseHTTPRequestHandler):
             for items in self._reembolsos().values()
             for r in items
         )
-        ok = matches and not self.server.state.colmena_report_empty
+        ok = matches and not self.state.colmena_report_empty
         self._send(200, REPORT_PDF + str(folio).encode() if ok else b"", "application/pdf")
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length)
-        state = self.server.state
+        state = self.state
         state.posts.append((path, body))
         if path in ("/login", "/chubb/b2c"):
             self._login(path, body)

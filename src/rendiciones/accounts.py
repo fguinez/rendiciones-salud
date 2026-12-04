@@ -7,6 +7,7 @@ non-secret log of login attempts (``data/accounts-state.json``) and runs the hea
 
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import os
@@ -155,7 +156,7 @@ class AccountService:
             "login_job": job.__dict__ if job else None,
         }
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self) -> builtins.list[dict[str, Any]]:
         """All portals."""
         return [self.describe(portal) for portal in PORTALS]
 
