@@ -15,6 +15,7 @@ from playwright.sync_api import Page
 
 from rendiciones.automation.browser import chubb, colmena
 from rendiciones.automation.browser.autologin import LoginFiller, Step
+from rendiciones.automation.browser.mappings import chubb_username
 from rendiciones.automation.browser.selectors import ChubbUrls, ColmenaUrls
 from rendiciones.automation.browser.session import BrowserSession
 from rendiciones.credentials import Credential
@@ -54,7 +55,8 @@ def wait_for_login(
     page.goto(url, wait_until="domcontentloaded")
     deadline = time.monotonic() + timeout_s
     streak = 0
-    filler = LoginFiller(credential) if credential else None
+    username_format = chubb_username if portal == "chubb" else None
+    filler = LoginFiller(credential, format_username=username_format) if credential else None
     while time.monotonic() < deadline:
         if page.is_closed():
             logger.warning("%s login window closed before a session was detected", portal)

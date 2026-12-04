@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -180,7 +181,8 @@ class _Handler(BaseHTTPRequestHandler):
             and data.get("password") == state.password
         )
         if portal == "chubb":
-            if not valid:
+            # Chubb's B2C only matches the RUT without dots and with dash.
+            if not valid or not re.fullmatch(r"\d{1,8}-[\dk]", str(data.get("user"))):
                 self._json({"error": "bad credentials"}, 401)
                 return
             state.chubb_expired = False
