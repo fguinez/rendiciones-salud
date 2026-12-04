@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from conftest import PdfFactory
@@ -106,7 +107,8 @@ def test_upload_dedupes(client: TestClient, pdf_of: PdfFactory) -> None:
 
 def test_upload_size_limit(client: TestClient) -> None:
     """Files over the configured limit are rejected."""
-    client.app.state.service.store.max_bytes = 100  # type: ignore[attr-defined]
+    assert isinstance(client.app, FastAPI)
+    client.app.state.service.store.max_bytes = 100
 
     response = upload(client, [("big.pdf", b"%PDF-1.4\n" + b"0" * 200)])
 

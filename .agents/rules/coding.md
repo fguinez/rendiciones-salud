@@ -2,8 +2,9 @@
 
 - Python 3.12 only (`requires-python = ">=3.12,<3.13"`), managed with `uv`. Add dependencies
   with `uv add` (dev ones with `uv add --dev`); runtime deps stay in `pyproject.toml`.
-- `mypy --strict` on `src/` must pass; fully type new code. Untyped third-party modules are
-  listed in `[[tool.mypy.overrides]]` in `pyproject.toml`.
+- `ty check` (config in `[tool.ty]`, warnings count as errors) must pass on `src/`,
+  `scripts/` and `tests/`; fully type new code. Suppress only with a rule-scoped
+  `# ty: ignore[<rule>]`, never a bare `# type: ignore`.
 - `ruff check` and `ruff format` (line length 100, rule set in `pyproject.toml`) must pass.
 - Language split: code, identifiers, comments, docstrings, logs and commit messages in
   English; user-facing text (UI in `src/rendiciones/static/`, CLI help, API error details,

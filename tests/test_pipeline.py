@@ -164,7 +164,7 @@ def test_chubb_liquidacion_failure_keeps_status(
         calls.append(request_id)
         raise RuntimeError("boom")
 
-    chubb.download_liquidacion = broken  # type: ignore[method-assign]
+    chubb.download_liquidacion = broken
     pipeline = Pipeline(service, colmena, chubb)
 
     pipeline.run_once()

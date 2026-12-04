@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -53,7 +53,7 @@ def take_screenshot(page: Page, directory: Path, name: str) -> Path:
 
 
 @contextmanager
-def private_tmpdir(parent: Path) -> Iterator[Path]:
+def private_tmpdir(parent: Path) -> Generator[Path]:
     """Temporary 0700 directory under ``parent`` for converted uploads."""
     ensure_private_dir(parent)
     with tempfile.TemporaryDirectory(dir=parent) as tmp:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -67,7 +67,7 @@ class AutomationLock:
         return Lease(fd)
 
     @contextmanager
-    def hold(self, holder: str) -> Iterator[None]:
+    def hold(self, holder: str) -> Generator[None]:
         """``with lock.hold("run-pipeline"):`` around browser work."""
         lease = self.acquire(holder)
         try:

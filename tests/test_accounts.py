@@ -128,7 +128,9 @@ def test_api_saves_account_without_echoing_password(api: TestClient, store: Memo
     listed = api.get("/api/accounts")
 
     assert saved.status_code == 200
-    assert store.get("colmena").password == SECRET  # type: ignore[union-attr]
+    credential = store.get("colmena")
+    assert credential is not None
+    assert credential.password == SECRET
     for body in (saved.text, listed.text):
         assert SECRET not in body
         assert "11.111.111-1" not in body

@@ -26,8 +26,8 @@ dev = [
     "pytest-mock>=3.14",
     "httpx>=0.27",
     "ruff>=0.6",
-    "mypy>=1.11",
     "reportlab>=4.2",
+    "ty>=1.1",
 ]
 
 [build-system]
@@ -43,20 +43,22 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "N"]
-ignore = ["S101", "S603", "RUF001", "RUF002", "RUF003"]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "N", "ANN", "PGH"]
+ignore = ["S101", "S603", "RUF001", "RUF002", "RUF003", "ANN401"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S108"]
 
-[tool.mypy]
-python_version = "3.12"
-strict = true
-mypy_path = "src"
+[tool.ty.environment]
+python-version = "3.12"
+python-platform = "darwin"
+root = ["src", "tests"]
 
-[[tool.mypy.overrides]]
-module = ["pillow_heif.*", "pypdfium2.*", "reportlab.*"]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["src", "scripts", "tests"]
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
