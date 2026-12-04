@@ -107,7 +107,7 @@ class KeychainStore:
             if sys.platform == "darwin":
                 from keyring.backends import macOS
 
-                self._backend = macOS.Keyring()  # type: ignore[no-untyped-call]
+                self._backend = macOS.Keyring()
             else:
                 import keyring
                 from keyring.backends import fail

@@ -11,6 +11,7 @@ import stat
 from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
@@ -83,7 +84,7 @@ def make_colmena(
 ) -> Callable[..., ColmenaBrowserClient]:
     """Build a Colmena client against the fixture portal."""
 
-    def _make(**kwargs: object) -> ColmenaBrowserClient:
+    def _make(**kwargs: Any) -> ColmenaBrowserClient:
         return ColmenaBrowserClient(
             session,
             service.repo,
@@ -94,7 +95,7 @@ def make_colmena(
             validation_timeout_s=10,
             validation_start_timeout_s=1,
             submit_timeout_s=10,
-            **kwargs,  # type: ignore[arg-type]
+            **kwargs,
         )
 
     return _make
@@ -106,7 +107,8 @@ def make_chubb(
 ) -> Callable[..., ChubbBrowserClient]:
     """Build a Chubb client against the fixture portal."""
 
-    def _make(**kwargs: object) -> ChubbBrowserClient:
+    def _make(**kwargs: Any) -> ChubbBrowserClient:
+        options: dict[str, Any] = {"login_timeout_s": 5, "submit_timeout_s": 10, **kwargs}
         return ChubbBrowserClient(
             session,
             service.repo,
@@ -114,7 +116,7 @@ def make_chubb(
             urls=ChubbUrls(base=f"{portals.origin}/chubb/"),
             today=lambda: TODAY,
             now=lambda: NOW,
-            **{"login_timeout_s": 5, "submit_timeout_s": 10, **kwargs},  # type: ignore[arg-type]
+            **options,
         )
 
     return _make
