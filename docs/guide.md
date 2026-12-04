@@ -301,7 +301,7 @@ src/rendiciones/
 ```bash
 uv run pytest
 uv run ruff check && uv run ruff format --check
-uv run mypy src
+uv run ty check
 ```
 
 Los tests usan solo datos sintéticos (`tests/fixtures/texts/`), convertidos a PDF al vuelo.

@@ -12,7 +12,7 @@ CLI: `uv run rendiciones --help`.
 | `make check` | `lint`, `typecheck`, `test` (and the `privacy` guard; see `rules/security.md`) |
 | `make test` | `uv run pytest` (`ARGS="-m browser"` for the fixture-portal browser tests) |
 | `make lint` / `make format` | `ruff check` + `ruff format --check` / auto-fix |
-| `make typecheck` | `uv run mypy src scripts` (strict) |
+| `make typecheck` | `uv run ty check` (`src`, `scripts`, `tests`; warnings fail) |
 
 ## Running the app
 
