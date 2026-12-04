@@ -108,9 +108,9 @@ export function blockers(r) {
 const SENT = new Set(["colmena_enviada", "chubb_enviada"]);
 const ACTIVE_NODE = new Set(["pendiente", "por_enviar", "en_revision"]);
 
+// Approved and no workflow node (next insurer, abono) still pending or waiting.
 function finished(r) {
-  if (r.status === "chubb_aprobada") return true;
-  if (r.status !== "colmena_aprobada") return false;
+  if (r.status !== "colmena_aprobada" && r.status !== "chubb_aprobada") return false;
   return !(r.progress || []).some((n) => n.in_workflow && ACTIVE_NODE.has(n.state));
 }
 
