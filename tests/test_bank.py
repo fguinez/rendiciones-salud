@@ -5,7 +5,7 @@ All cartola rows are synthetic (fake account numbers, ids and amounts).
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -287,7 +287,7 @@ def test_pipeline_marks_overdue_abono(
 ) -> None:
     """Past the wait window without the transfer, the node reads "No llegó"."""
     run(service, FakeBankClient([movement(16800, TODAY, COLMENA_GLOSA, "c")]))
-    later = datetime(TODAY.year + 1, 1, 1, tzinfo=UTC)
+    later = datetime.now(UTC) + timedelta(days=BankSettings().wait_days + 1)
     mocker.patch("rendiciones.pipeline.utcnow", return_value=later)
 
     report = run(service, FakeBankClient())
