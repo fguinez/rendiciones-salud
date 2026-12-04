@@ -127,7 +127,6 @@ def cmd_bank_check(args: argparse.Namespace) -> int:
 
     from rendiciones.bank import BankError
     from rendiciones.bank.bancochile import bank_client
-    from rendiciones.bank.matching import glosa_matches
     from rendiciones.bank.settings import BankSettingsStore
     from rendiciones.locking import AutomationBusyError, AutomationLock
 
@@ -138,16 +137,13 @@ def cmd_bank_check(args: argparse.Namespace) -> int:
     try:
         with lock.hold("rendiciones bank-check"):
             abonos = bank_client(settings, headless=not args.headed).credits(
-                since, lambda d: any(glosa_matches(d, v) for v in bank_settings.glosas.values())
+                since, lambda d: bank_settings.insurer_of(d) is not None
             )
     except (AutomationBusyError, BankError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     for movement in sorted(abonos, key=lambda m: m.occurred_on):
-        insurer = next(
-            (k for k, v in bank_settings.glosas.items() if glosa_matches(movement.description, v)),
-            "?",
-        )
+        insurer = bank_settings.insurer_of(movement.description) or "?"
         amount = f"{movement.amount:,}".replace(",", ".")
         print(
             f"{movement.occurred_on.isoformat()}  {insurer:8}  {amount:>10}  "
