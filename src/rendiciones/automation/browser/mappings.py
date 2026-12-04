@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
+from rendiciones import rut
 from rendiciones.automation.base import PortalError, PortalState, StatusResult
 from rendiciones.domain import DocType, DocumentView, TipoPrestacion
 
@@ -464,6 +465,15 @@ def chubb_prestacion(
             "rendicion %s: chubb benefit for %s is a best-guess mapping", rendicion_id, tipo
         )
     return mapping
+
+
+_RUT_SHAPED = re.compile(r"\s*[\d.]+-?[\dkK]\s*")
+
+
+def chubb_username(saved: str) -> str:
+    """The saved login as Chubb takes it: a RUT without dots, with dash (``12345678-9``)."""
+    canonical = rut.normalize(saved) if _RUT_SHAPED.fullmatch(saved) else None
+    return canonical.lower() if canonical is not None else saved
 
 
 def chubb_date_input(value: date) -> str:

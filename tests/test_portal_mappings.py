@@ -36,6 +36,7 @@ from rendiciones.automation.browser.mappings import (
     chubb_date_input,
     chubb_date_shown,
     chubb_prestacion,
+    chubb_username,
     colmena_comprobantes,
     colmena_duplicates,
     colmena_hints,
@@ -368,6 +369,22 @@ def test_parse_amount_and_dates() -> None:
     assert parse_portal_date("05-11-2026") == date(2026, 11, 5)
     assert parse_portal_date("2026-11-05T03:00:00Z") == date(2026, 11, 5)
     assert parse_portal_date(None) is None
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        ("11.111.111-1", "11111111-1"),
+        ("22333444K", "22333444-k"),
+        ("persona@example.com", "persona@example.com"),
+        ("11.111.111-1@example.com", "11.111.111-1@example.com"),
+    ],
+)
+def test_chubb_username_types_the_rut_without_dots_and_with_dash(saved: str, expected: str) -> None:
+    """Chubb only accepts the RUT as 12345678-9; anything that is not a RUT goes as saved."""
+    typed = chubb_username(saved)
+
+    assert typed == expected
 
 
 def test_chubb_date_input() -> None:

@@ -59,6 +59,7 @@ class LoginFailure:
 
 
 FailureCheck = Callable[[Page], LoginFailure | None]
+UsernameFormat = Callable[[str], str]
 NOT_LOADED = LoginFailure(LoginResult.FAILED, "El portal no cargó (¿sin conexión o portal caído?)")
 
 
@@ -143,8 +144,10 @@ class LoginFiller:
         *,
         rejected_after_s: float = REJECTED_AFTER_S,
         guess_after_s: float = GUESS_AFTER_S,
+        format_username: UsernameFormat | None = None,
     ) -> None:
         self.credential = credential
+        self.username = (format_username or str)(credential.username)
         self.rejected_after_s = rejected_after_s
         self.guess_after_s = guess_after_s
         self.submitted_at: float | None = None
@@ -163,7 +166,7 @@ class LoginFiller:
         if password is not None:
             username = find_username(page)
             if username is not None:
-                value = fit_username(username, self.credential.username)
+                value = fit_username(username, self.username)
                 if username.input_value() != value:
                     username.fill(value)
             password.fill(self.credential.password)
@@ -176,7 +179,7 @@ class LoginFiller:
         username = find_username(page)
         if username is not None and not self.username_only_done:
             # Two-step forms ask for the RUT first and show the password afterwards.
-            username.fill(fit_username(username, self.credential.username))
+            username.fill(fit_username(username, self.username))
             _submit(page, username)
             self.username_only_done = True
             return Step.ACTED
@@ -206,6 +209,7 @@ class AutoLogin:
         *,
         check_failure: FailureCheck | None = None,
         load_failed: bool = False,
+        format_username: UsernameFormat | None = None,
     ) -> bool:
         """Try once to log in on ``page``; True when ``logged_in`` turns true.
 
@@ -226,7 +230,10 @@ class AutoLogin:
             self._fail(page, portal, NOT_LOADED)
             return False
         filler = LoginFiller(
-            credential, rejected_after_s=self.rejected_after_s, guess_after_s=self.guess_after_s
+            credential,
+            rejected_after_s=self.rejected_after_s,
+            guess_after_s=self.guess_after_s,
+            format_username=format_username,
         )
         deadline = time.monotonic() + self.timeout_s
         while time.monotonic() < deadline:

@@ -864,6 +864,26 @@ def test_chubb_expired_session_logs_in_through_b2c(
     assert portals.state.logins == ["chubb"]
 
 
+def test_chubb_login_window_types_rut_without_dots(
+    session: BrowserSession, portals: PortalServer
+) -> None:
+    """The Chubb login window types a dotted saved RUT as 12345678-9, which B2C accepts."""
+    portals.state.chubb_expired = True
+    credential = Credential("11.111.111-1", "clave-de-prueba")
+
+    ok = wait_for_login(
+        session,
+        "chubb",
+        timeout_s=15,
+        poll_s=0.2,
+        chubb_urls=ChubbUrls(base=f"{portals.origin}/chubb/"),
+        credential=credential,
+    )
+
+    assert ok
+    assert portals.state.logins == ["chubb"]
+
+
 @pytest.mark.parametrize(
     ("estado", "offered"), [("Pagado", True), ("Rechazada", True), ("En Proceso", False)]
 )

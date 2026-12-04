@@ -48,6 +48,7 @@ from rendiciones.automation.browser.mappings import (
     chubb_date_input,
     chubb_date_shown,
     chubb_prestacion,
+    chubb_username,
     norm,
     parse_chubb_status,
     parse_multipart_field,
@@ -175,7 +176,12 @@ class ChubbBrowserClient:
         if self.auto_login is None or recent:
             return False
         self._login_tried_at = time.monotonic()
-        return self.auto_login.attempt(page, PORTAL, lambda p: is_logged_in(p, self.urls))
+        return self.auto_login.attempt(
+            page,
+            PORTAL,
+            lambda p: is_logged_in(p, self.urls),
+            format_username=chubb_username,
+        )
 
     def _retry_after_login[T](self, operation: Callable[[], T]) -> T:
         """Run ``operation``; if the session dies midway, log in again and run it once more.
