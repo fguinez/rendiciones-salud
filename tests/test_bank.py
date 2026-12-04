@@ -16,7 +16,7 @@ from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.bank import BankError, BankMovement
 from rendiciones.bank import cartola as ct
 from rendiciones.bank.fake import FakeBankClient
-from rendiciones.bank.matching import Expected, glosa_matches, match_transfers
+from rendiciones.bank.matching import Expected, glosa_matches, match_transfers, rut_in_glosa
 from rendiciones.bank.settings import (
     DEFAULT_WAIT_DAYS,
     BankSettings,
@@ -30,6 +30,11 @@ COLMENA_GLOSA = "Pago:proveedores 0762966190"
 CHUBB_GLOSA = "Pago:proveedores 0774088202"
 FULL_FLOW = Workflow(stages=(("colmena",), ("chubb", "abono_colmena"), ("abono_chubb",)))
 TODAY = datetime.now(UTC).date()
+
+
+def is_colmena(description: str) -> bool:
+    """Colmena's transfer, by RUT."""
+    return BankSettings().is_from("colmena", description)
 
 
 def row(**overrides: Any) -> dict[str, Any]:
@@ -138,11 +143,39 @@ def test_glosa_matches(description: str, expected: bool) -> None:
     assert glosa_matches(description, [COLMENA_GLOSA, ""]) is expected
 
 
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("Pago:proveedores 0762966190", "colmena"),
+        ("Pago:s Varios 0762966190", "colmena"),
+        ("PAGO 76296619-0", "colmena"),
+        ("Pago:proveedores 0774088202", "chubb"),
+        ("Pago:proveedores 10762966190", None),
+        ("Traspaso de: Fulano", None),
+    ],
+)
+def test_insurer_of_reads_the_rut(description: str, expected: str | None) -> None:
+    """A transfer is the insurer's when its glosa carries the insurer's RUT."""
+    assert BankSettings().insurer_of(description) == expected
+
+
+def test_insurer_of_also_uses_extra_glosas() -> None:
+    """A user-saved glosa identifies transfers that do not carry the RUT."""
+    settings = BankSettings(glosas={"colmena": ("Reembolso Isapre",), "chubb": ()})
+
+    assert settings.insurer_of("REEMBOLSO ISAPRE 123") == "colmena"
+
+
+def test_rut_in_glosa_ignores_other_numbers() -> None:
+    """A longer number that only contains the RUT digits is not the RUT."""
+    assert rut_in_glosa("Pago 07629661901", "76296619-0") is False
+
+
 def test_match_single_transfer() -> None:
     """A transfer pays the rendición whose approved amount it equals."""
     expected = [Expected(1, 28000, date(2026, 1, 1)), Expected(2, 5000, date(2026, 1, 1))]
 
-    matches = match_transfers(expected, [movement(28000, date(2026, 1, 10))], [COLMENA_GLOSA])
+    matches = match_transfers(expected, [movement(28000, date(2026, 1, 10))], is_colmena)
 
     assert [[e.rendicion_id for e in m.expected] for m in matches] == [[1]]
 
@@ -156,7 +189,9 @@ def test_match_transfer_paying_several_rendiciones() -> None:
     ]
 
     matches = match_transfers(
-        expected, [movement(5460, date(2026, 1, 12), CHUBB_GLOSA)], [CHUBB_GLOSA]
+        expected,
+        [movement(5460, date(2026, 1, 12), CHUBB_GLOSA)],
+        lambda d: BankSettings().is_from("chubb", d),
     )
 
     assert [sorted(e.rendicion_id for e in m.expected) for m in matches] == [[1, 2]]
@@ -175,7 +210,7 @@ def test_match_rejects(transfer: BankMovement, used: frozenset[str]) -> None:
     """Other insurers' glosas, earlier dates, other amounts and used transfers never match."""
     expected = [Expected(1, 28000, date(2026, 1, 1))]
 
-    assert match_transfers(expected, [transfer], [COLMENA_GLOSA], used) == []
+    assert match_transfers(expected, [transfer], is_colmena, used) == []
 
 
 @pytest.mark.parametrize(
@@ -196,12 +231,12 @@ def test_validate_settings(data: dict[str, Any], error: str | None) -> None:
             validate(data)
 
 
-def test_settings_default_to_the_known_glosas(tmp_path: Any) -> None:
-    """Without a saved file, Colmena's and Chubb's known glosas are searched."""
+def test_settings_default_to_no_extra_glosas(tmp_path: Any) -> None:
+    """Without a saved file, only the insurers' RUTs are searched."""
     settings = BankSettingsStore(tmp_path / "bank.json").read()
 
-    assert settings.patterns("colmena") == (COLMENA_GLOSA,)
-    assert settings.patterns("chubb") == (CHUBB_GLOSA,)
+    assert settings.patterns("colmena") == ()
+    assert settings.insurer_of(COLMENA_GLOSA) == "colmena"
 
 
 @pytest.mark.parametrize(
@@ -243,10 +278,10 @@ def node_states(service: RendicionService, rid: int) -> dict[str, str]:
 
 
 def test_pipeline_confirms_both_abonos(service: RendicionService, lista_rendicion: int) -> None:
-    """With both transfers in the cartola, both abono nodes end as "Abonado"."""
+    """Both abonos end "Abonado" when their glosas carry the RUT, whatever the prefix."""
     bank = FakeBankClient(
         [
-            movement(16800, TODAY, COLMENA_GLOSA, "c"),
+            movement(16800, TODAY, "Pago:s Varios 0762966190", "c"),
             movement(16800, TODAY, CHUBB_GLOSA, "h"),
         ]
     )

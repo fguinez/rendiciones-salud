@@ -28,7 +28,7 @@ from rendiciones.automation.base import (
 )
 from rendiciones.bank import BankClient, BankError, BankMovement
 from rendiciones.bank.expected import expected_transfer
-from rendiciones.bank.matching import Expected, glosa_matches, match_transfers
+from rendiciones.bank.matching import Expected, match_transfers
 from rendiciones.bank.settings import BankSettings
 from rendiciones.db import utcnow
 from rendiciones.domain import DocRole, InvalidTransitionError, RendicionView, Status
@@ -447,9 +447,11 @@ class Pipeline:
         if self.bank is None:
             self._bank_failed = True
             raise BankError("No hay cliente de banco configurado")
-        patterns = [p for v in self.bank_settings.glosas.values() for p in v]
+        settings = self.bank_settings
         try:
-            self._bank_cache = self.bank.credits(since, lambda d: glosa_matches(d, patterns))
+            self._bank_cache = self.bank.credits(
+                since, lambda d: settings.insurer_of(d) is not None
+            )
         except Exception:
             self._bank_failed = True
             raise
@@ -493,7 +495,7 @@ class Pipeline:
         matches = match_transfers(
             [e for e, _ in waiting.values()],
             movements,
-            self.bank_settings.patterns(insurer),
+            lambda d: self.bank_settings.is_from(insurer, d),
             self.repo.used_movement_keys(),
         )
         for match in matches:

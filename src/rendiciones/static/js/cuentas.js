@@ -89,9 +89,9 @@ function bankSettingsForm() {
     el("input", { name, type: "text", maxlength: "120", spellcheck: "false", placeholder: help }));
   box.append(
     el("p", { class: "muted bank-settings-title" },
-      "Qué buscar en la cartola: abonos cuya glosa contenga este texto (separa varias con «;»)."),
-    field("Glosa del abono de Colmena", "colmena", "Pago:proveedores 0762966190"),
-    field("Glosa del abono de Chubb", "chubb", "Pago:proveedores 0774088202"),
+      "Los abonos se reconocen por el RUT de la aseguradora en la glosa. Opcional: otras glosas que también cuentan (separa varias con «;»)."),
+    field("Glosas extra de Colmena", "colmena", "Opcional"),
+    field("Glosas extra de Chubb", "chubb", "Opcional"),
     el("label", {}, "Días de espera tras la aprobación",
       el("input", { name: "wait_days", type: "number", min: "1", max: "365", required: "" })),
     el("button", { class: "button small", type: "submit" }, "Guardar búsqueda"));

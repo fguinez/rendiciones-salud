@@ -1,4 +1,7 @@
-"""What to look for in the bank: the glosa each insurer's transfer carries, and how long to wait.
+"""What to look for in the bank: each insurer's transfers, and how long to wait for them.
+
+A transfer is the insurer's when its glosa carries the insurer's RUT (the text before it
+varies, e.g. "Pago:proveedores" or "Pago:s Varios") or any extra glosa saved by the user.
 
 Stored as 0600 JSON in the data directory (``bank.json``); editable from Cuentas.
 """
@@ -13,15 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from rendiciones.bank.matching import glosa_matches, rut_in_glosa
 from rendiciones.config import FILE_MODE
 
 logger = logging.getLogger(__name__)
 
 BANK_SETTINGS_FILE = "bank.json"
-DEFAULT_GLOSAS: dict[str, tuple[str, ...]] = {
-    "colmena": ("Pago:proveedores 0762966190",),
-    "chubb": ("Pago:proveedores 0774088202",),
-}
+INSURER_RUTS: dict[str, str] = {"colmena": "76296619-0", "chubb": "77408820-2"}
+DEFAULT_GLOSAS: dict[str, tuple[str, ...]] = {insurer: () for insurer in INSURER_RUTS}
 DEFAULT_WAIT_DAYS = 30
 MAX_PATTERNS = 5
 MAX_PATTERN_LENGTH = 120
@@ -29,14 +31,24 @@ MAX_PATTERN_LENGTH = 120
 
 @dataclass(frozen=True)
 class BankSettings:
-    """Glosas per insurer and the days a transfer may take after approval."""
+    """Extra glosas per insurer and the days a transfer may take after approval."""
 
     glosas: dict[str, tuple[str, ...]] = field(default_factory=lambda: dict(DEFAULT_GLOSAS))
     wait_days: int = DEFAULT_WAIT_DAYS
 
     def patterns(self, insurer: str) -> tuple[str, ...]:
-        """Glosas that identify ``insurer``'s transfers."""
+        """Extra glosas that identify ``insurer``'s transfers."""
         return self.glosas.get(insurer, ())
+
+    def is_from(self, insurer: str, description: str) -> bool:
+        """True when ``description`` carries ``insurer``'s RUT or one of its glosas."""
+        return rut_in_glosa(description, INSURER_RUTS[insurer]) or glosa_matches(
+            description, self.patterns(insurer)
+        )
+
+    def insurer_of(self, description: str) -> str | None:
+        """The insurer whose transfer ``description`` is, if any."""
+        return next((i for i in INSURER_RUTS if self.is_from(i, description)), None)
 
     def as_json(self) -> dict[str, Any]:
         """Plain dict for JSON."""

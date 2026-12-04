@@ -155,13 +155,14 @@ Etapa 1: Colmena   →   Etapa 2: Chubb + Abono Colmena   →   Etapa 3: Abono C
 - **Cuenta.** En **Cuentas**, guarda el RUT y la clave del Banco de Chile (van al llavero
   como `portal:bancochile`) y usa **Probar conexión**. O por consola:
   `uv run rendiciones accounts set bancochile`.
-- **Qué se busca.** En la misma tarjeta se configura la glosa de cada aseguradora (por
-  defecto Colmena `Pago:proveedores 0762966190` y Chubb `Pago:proveedores 0774088202`) y
-  los días de espera tras la aprobación (30 por defecto). Se guarda en `data/bank.json`.
-- **Cómo se calza.** Solo cuentan los abonos cuya glosa contiene la de esa aseguradora y
-  que llegaron después del envío. Un abono confirma la combinación más pequeña de
-  rendiciones aprobadas pendientes cuyos montos suman exactamente su monto (una
-  aseguradora puede pagar varias juntas). Un abono ya usado no vuelve a usarse.
+- **Qué se busca.** Un abono es de una aseguradora cuando su glosa trae el RUT de esta
+  (Colmena `0762966190`, Chubb `0774088202`), sea cual sea el texto anterior
+  (`Pago:proveedores`, `Pago:s Varios`, etc.). En la misma tarjeta se pueden agregar glosas
+  extra por aseguradora y los días de espera tras la aprobación (30 por defecto). Se guarda
+  en `data/bank.json`.
+- **Cómo se calza.** Solo cuentan los abonos de esa aseguradora que llegaron después del
+  envío. Un abono confirma la combinación más pequeña de rendiciones aprobadas pendientes
+  cuyos montos suman exactamente su monto (una aseguradora puede pagar varias juntas). Un abono ya usado no vuelve a usarse.
 - **Estados del nodo.** Pendiente (la aseguradora aún no aprueba) · Esperando abono ·
   Abonado (con el ID Transacción del banco) · No llegó (pasaron los días de espera) · Sin
   abono (rechazada o monto 0). Un abono que llega tarde igual pasa a Abonado.

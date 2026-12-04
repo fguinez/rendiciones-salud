@@ -2,15 +2,15 @@
 
 An insurer may pay several approved rendiciones with one transfer, so a transfer
 confirms the smallest set of pending rendiciones whose amounts add up to it exactly
-(ties go to the oldest). Only transfers whose glosa matches the insurer's configured
-text count, and a transfer never pays a rendición submitted after it.
+(ties go to the oldest). Only transfers identified as the insurer's count (its RUT or a
+configured glosa in the description), and a transfer never pays a rendición submitted after it.
 """
 
 from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -48,6 +48,13 @@ def glosa_matches(description: str, patterns: Iterable[str]) -> bool:
     return any(p and _norm(p) in text for p in patterns)
 
 
+def rut_in_glosa(description: str, rut: str) -> bool:
+    """True when ``description`` carries ``rut`` (``body-DV``), zero-padded or with a dash."""
+    body, dv = rut.split("-")
+    pattern = rf"(?<![0-9k])0*{body}-?{dv}(?![0-9k])"
+    return re.search(pattern, description, re.IGNORECASE) is not None
+
+
 def _best_group(candidates: Sequence[Expected], amount: int) -> tuple[Expected, ...] | None:
     for size in range(1, min(MAX_GROUP, len(candidates)) + 1):
         for group in itertools.combinations(candidates, size):
@@ -59,13 +66,13 @@ def _best_group(candidates: Sequence[Expected], amount: int) -> tuple[Expected, 
 def match_transfers(
     expected: Sequence[Expected],
     movements: Sequence[BankMovement],
-    patterns: Sequence[str],
+    is_insurer: Callable[[str], bool],
     used_keys: frozenset[str] = frozenset(),
 ) -> list[Match]:
     """Pair each matching transfer (oldest first) with the rendiciones it pays."""
     pending = sorted(expected, key=lambda e: (e.earliest, e.rendicion_id))
     transfers = sorted(
-        (m for m in movements if m.key not in used_keys and glosa_matches(m.description, patterns)),
+        (m for m in movements if m.key not in used_keys and is_insurer(m.description)),
         key=lambda m: (m.occurred_on, m.key),
     )
     matches: list[Match] = []

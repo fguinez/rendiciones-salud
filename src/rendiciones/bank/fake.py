@@ -7,7 +7,7 @@ from datetime import date
 
 from rendiciones.bank import BankMovement
 from rendiciones.bank.expected import expected_transfer
-from rendiciones.bank.settings import BankSettings
+from rendiciones.bank.settings import INSURER_RUTS, BankSettings
 from rendiciones.db import Repository, utcnow
 
 
@@ -40,15 +40,15 @@ class PayingFakeBank(FakeBankClient):
         self.settings = settings
 
     def credits(self, since: date, wanted: Callable[[str], bool]) -> list[BankMovement]:
-        """One abono per approved insurer amount, with that insurer's first glosa."""
+        """One abono per approved insurer amount, with a glosa carrying that insurer's RUT."""
         self.movements = []
         today = utcnow().date()
         for rendicion in self.repo.list_rendiciones():
             for insurer in ("colmena", "chubb"):
                 monto = expected_transfer(insurer, rendicion)
-                glosas = self.settings.patterns(insurer)
-                if not monto or not glosas:
+                if not monto:
                     continue
                 key = f"fake:{insurer}:{rendicion.id}"
-                self.movements.append(BankMovement(key, key, today, monto, glosas[0]))
+                glosa = "Pago:proveedores 0" + INSURER_RUTS[insurer].replace("-", "")
+                self.movements.append(BankMovement(key, key, today, monto, glosa))
         return super().credits(since, wanted)
