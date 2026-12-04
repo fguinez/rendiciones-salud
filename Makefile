@@ -2,6 +2,7 @@ UV      ?= uv
 RUN     := $(UV) run rendiciones
 PORTAL  := colmena
 ARGS    :=
+TY_ARGS :=
 
 .DEFAULT_GOAL := help
 .PHONY: help install serve demo dry-run run monitor login accounts status list bank-check \
@@ -56,7 +57,7 @@ format: ## Corrige lint y formatea
 	$(UV) run ruff format
 
 typecheck: ## Revisa tipos con ty
-	$(UV) run ty check $(ARGS)
+	$(UV) run ty check $(TY_ARGS)
 
 privacy: ## Revisa que no haya datos personales
 	$(UV) run --no-project python scripts/check_personal_data.py

@@ -42,7 +42,7 @@ jobs:
           RUFF_OUTPUT_FORMAT: github
 
       - name: Tipos (ty)
-        run: make typecheck ARGS="--output-format github"
+        run: make typecheck TY_ARGS="--output-format github"
 
       - name: Tests
         run: make test
