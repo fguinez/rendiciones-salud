@@ -13,14 +13,24 @@ let goTo = () => {};
 async function load(id) {
   const asked = { id, source: state.items, items: shown.id === id ? shown.items : null, error: null };
   shown = asked;
+  const url = `/api/rendiciones/${id}/checklist`;
   try {
-    asked.items = await api("GET", `/api/rendiciones/${id}/checklist`);
+    // Opening the documents may take seconds: show the rest first, with what was known of them.
+    const quick = await api("GET", `${url}?files=false`);
+    if (shown !== asked) return; // something changed meanwhile and it was asked again
+    asked.items = [...quick, ...(asked.items || []).filter((i) => i.from_file)];
+    redraw(id);
+    asked.items = await api("GET", url);
   } catch (err) {
     asked.items = null;
     asked.error = err.message;
   }
-  if (shown !== asked) return; // something changed meanwhile and it was asked again
+  if (shown !== asked) return;
   asked.done = true;
+  redraw(id);
+}
+
+function redraw(id) {
   const box = document.getElementById(BOX);
   const r = state.byId.get(id);
   if (!box || !r) return;
@@ -49,14 +59,17 @@ function content(r) {
   // The server already covers some of the blockers of the list.
   const all = [...(items || []), ...blockers(r).filter((b) => error || !b.checked)];
   const stops = (i) => i.level === "falta" || i.level === "bad";
+  const onlyChubb = (i) => stops(i) && i.portal === "chubb";
   if (!all.length && !error) {
     return el("div", { ...attrs, class: "callout info" }, icon("search"),
       el("span", {}, `No encontramos nada pendiente. ${LIMITS}`));
   }
   return el("div", { ...attrs, class: "callout warn checklist" },
     error ? el("p", {}, `No se pudo revisar todo lo que falta: ${error}`) : null,
-    group("Falta resolver para poder enviarla", r, all.filter(stops)),
+    group("Falta resolver para poder enviarla", r, all.filter((i) => stops(i) && !onlyChubb(i))),
+    group("Impide solo el envío a Chubb", r, all.filter(onlyChubb)),
     group("Conviene revisar", r, all.filter((i) => !stops(i))),
+    done || error ? null : el("p", {}, "Revisando los archivos…"),
     el("p", { class: "small-print" }, LIMITS));
 }
 

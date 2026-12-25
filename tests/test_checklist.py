@@ -15,12 +15,13 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from pypdf import PdfWriter
+from pytest_mock import MockerFixture
 
 from conftest import fixture_text
 from rendiciones.automation.base import PortalError, PortalState, StatusResult
 from rendiciones.automation.browser.chubb import ChubbBrowserClient
 from rendiciones.automation.browser.colmena import ColmenaBrowserClient
-from rendiciones.automation.browser.mappings import ChubbCard
+from rendiciones.automation.browser.mappings import COLMENA_PRESTACIONES, ChubbCard
 from rendiciones.automation.browser.session import BrowserSession
 from rendiciones.checklist import DOCUMENTS, HISTORY, Item, Level, Target, checklist
 from rendiciones.domain import (
@@ -396,6 +397,55 @@ def test_every_missing_block_is_listed(service: RendicionService, base: Rendicio
 
     assert len(items) == 3
     assert {i.target for i in items} == {DOCUMENTS}
+
+
+def test_empty_rendicion_without_tipo_asks_for_documents(
+    service: RendicionService, base: RendicionView
+) -> None:
+    """The boleta is obligatory for every tipo that Colmena takes, so it is asked for at once."""
+    kinds = [None, *(t for t, p in COLMENA_PRESTACIONES.items() if p)]
+
+    lines = [listed(service, replace(base, tipo_prestacion=tipo)) for tipo in kinds]
+
+    assert all(
+        any(
+            i.level == Level.FALTA and "boleta" in i.text.lower()
+            for i in found
+            if i.target == DOCUMENTS
+        )
+        for found in lines
+    )
+
+
+def test_old_date_is_only_for_chubb_and_may_be_right(
+    service: RendicionService, base: RendicionView, tmp_path: Path
+) -> None:
+    """Colmena still takes it, and nobody is invited to change a true date."""
+    boleta = view(pdf(tmp_path / "a.pdf"), 1, DocType.BOLETA_ELECTRONICA)
+    old = replace(base, fecha_atencion=TODAY - timedelta(days=90), documents=(boleta,))
+
+    [line] = listed(service, old)
+
+    assert (line.level, line.portal) == (Level.FALTA, "chubb")
+    assert "solo si no coincide con la boleta" in line.text
+
+
+def test_quick_answer_is_the_full_one_without_the_files(
+    service: RendicionService, base: RendicionView, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """Without opening a document it gives every other line, in the same words."""
+    docs = tuple(
+        view(FILES[name](tmp_path), i, DocType.BOLETA_ELECTRONICA)
+        for i, name in enumerate(("6MB", "locked", "broken-heic"), 1)
+    )
+    lab = replace(base, tipo_prestacion=TipoPrestacion.EXAMENES_LABORATORIO, documents=docs)
+    full = listed(service, lab)
+    opened = [mocker.patch(f"rendiciones.checklist.{f}") for f in ("_prepare", "_opens")]
+
+    quick = listed(service, lab, files=False)
+
+    assert quick == [i for i in full if not i.from_file] != full
+    assert not any(mock.called for mock in opened)
 
 
 @pytest.mark.parametrize(
