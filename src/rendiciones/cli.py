@@ -114,6 +114,9 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
                     f"o con `uv run rendiciones login {portal}`",
                     file=sys.stderr,
                 )
+            if report.unconfirmed:
+                ids = ", ".join(f"#{rendicion_id}" for rendicion_id in report.unconfirmed)
+                print(f"Sin enviar hasta confirmar su monto en la app: {ids}", file=sys.stderr)
             if not args.loop:
                 return 0
             time.sleep(args.interval)

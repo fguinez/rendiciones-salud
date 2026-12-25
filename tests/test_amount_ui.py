@@ -260,7 +260,25 @@ def test_sending_names_the_unconfirmed_amounts(page: Page, settings: Settings) -
 
     page.get_by_role("button", name="Enviar y consultar estados").click()
 
-    expect(page.locator("#confirm-dialog")).to_contain_text("puede sumar más de una boleta: #1.")
+    expect(page.locator("#confirm-dialog")).to_contain_text("hasta que confirmes su monto: #1.")
+    expect(page.locator("#confirm-dialog")).to_contain_text("No hay rendiciones por enviar")
+
+
+def test_pass_says_why_it_was_not_sent_and_how_to_fix_it(page: Page, settings: Settings) -> None:
+    """After a pass the bar links to the rendición, whose panel says what is missing."""
+    Repository(settings.db_path).transition(1, Status.LISTA, kind="estado", detail={})
+    page.reload()
+
+    page.get_by_role("button", name="Enviar y consultar estados").click()
+    page.get_by_role("button", name="Enviar ahora").click()
+    page.locator("#pipeline-warning").get_by_role("link", name="#1").click()
+
+    panel = page.locator("#panel")
+    expect(page.locator("#pipeline-queue")).to_contain_text("1 con monto por confirmar")
+    expect(page.locator("#pipeline-status")).to_contain_text("sin enviar por monto sin confirmar")
+    expect(panel.locator(".callout.amount")).to_contain_text("No se enviará hasta que lo confirmes")
+    panel.get_by_role("button", name="Confirmar $ 56.000").click()
+    expect(panel).to_contain_text("Sale en la próxima pasada de envío.")
 
 
 def test_typed_amount_that_no_longer_matches_says_so(page: Page, settings: Settings) -> None:

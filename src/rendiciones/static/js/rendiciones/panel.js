@@ -120,6 +120,7 @@ function amountBox(r) {
     el("p", {}, r.monto_no_coincide
       ? "Las boletas cambiaron después de que lo escribiste. Si no corresponde, corrígelo o recalcúlalo desde los documentos."
       : "Puede ser la misma boleta repetida, o boletas que van en rendiciones separadas. Si no corresponde, corrige el monto o mueve una boleta."),
+    r.status === "lista" ? el("p", {}, el("strong", {}, "No se enviará hasta que lo confirmes.")) : null,
     actionButton(`Confirmar ${fmtMoney(r.monto)}`, "check", () => confirmAmount(r)));
 }
 
@@ -153,7 +154,7 @@ function statusActions(r) {
   }
   if (!out.length) return null;
   const note = r.status === "borrador" && missing.length ? `Falta ${missing.join(", ")}.`
-    : r.status === "lista" ? "Sale en la próxima pasada de envío." : null;
+    : r.status === "lista" && !r.monto_por_confirmar ? "Sale en la próxima pasada de envío." : null;
   return el("div", { class: "drawer-actions" }, out, note ? el("span", { class: "muted small-print" }, note) : null);
 }
 

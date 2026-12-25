@@ -324,4 +324,5 @@ Los tests de navegador (`-m browser`) corren contra páginas locales que imitan 
   queda con confianza baja: revisa el monto antes de marcarlo como listo. Si el monto
   puede sumar más de una boleta, la app lo avisa y pide confirmarlo antes de marcarla como lista;
   el aviso se va al confirmar, corregir el monto o separar los documentos, y vuelve si las boletas
-  cambian.
+  cambian. Una pasada nunca envía una rendición con el monto sin confirmar, aunque ya esté lista: la
+  informa en `unconfirmed` y sigue con las demás.
