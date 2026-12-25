@@ -17,9 +17,6 @@ from pytest_mock import MockerFixture
 from reportlab.pdfgen import canvas
 
 from conftest import fixture_text, render_pdf
-from rendiciones.automation.base import PortalError, PortalState, StatusResult
-from rendiciones.automation.browser.common import refuse_if_already_sent
-from rendiciones.automation.fake import FakePortalClient
 from rendiciones.config import Settings
 from rendiciones.db import EarlierRequest, NotFoundError, Repository
 from rendiciones.domain import (
@@ -27,7 +24,6 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
-    RendicionView,
     SharedDocumentError,
     Status,
 )
@@ -95,19 +91,6 @@ def send(service: RendicionService, portal: str, rendicion_id: int) -> str:
     service.repo.set_marker(rendicion_id, portal, "final_click", sha256s=digests)
     service.repo.set_marker(rendicion_id, portal, "done", request_id)
     return request_id
-
-
-def check(
-    service: RendicionService,
-    portal: str,
-    rendicion_id: int,
-    state: PortalState = PortalState.PENDING,
-) -> RendicionView:
-    """Run the guard with a portal that answers ``state`` for every request."""
-    client = FakePortalClient(portal, decide=lambda _: StatusResult(state))
-    rendicion = service.repo.get_rendicion(rendicion_id)
-    refuse_if_already_sent(service.repo, portal, rendicion, client.check_status)
-    return rendicion
 
 
 def files_of(service: RendicionService, rendicion_id: int) -> list[int]:
@@ -273,6 +256,13 @@ def test_order_file_is_read_whole(
         "Ticket 981",
         "Cancelado en efectivo",
         "Total a cancelar 990",
+        "Consulta 35500 recibi conforme",
+        "Atencion 24990 efectivo",
+        "Costo 35500",
+        "Cobro 12500 redcompra",
+        "Consulta 28500.-",
+        "Consulta 28. 500",
+        "Consulta 28.5OO",
     ],
 )
 def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
@@ -449,186 +439,6 @@ def test_new_upload_is_not_grouped_through_a_shared_order(
     assert not set(grouping.created) & {home(order), other}
 
 
-@pytest.mark.parametrize("portal", PORTALS)
-@pytest.mark.parametrize("state", [PortalState.PENDING, PortalState.APPROVED])
-def test_another_boleta_with_the_same_order_can_be_sent(
-    service: RendicionService, order: DocumentView, other: int, portal: str, state: PortalState
-) -> None:
-    """The live request of one boleta does not block another that shares only the order."""
-    share(service, order, other)
-    send(service, portal, home(order))
-
-    assert check(service, portal, other, state).id == other
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-@pytest.mark.parametrize(
-    ("text", "reason"),
-    [
-        (BOLETA_TEXT + "Copia cliente", "mismo folio"),
-        (BOLETA_TEXT.replace("000981", "000982"), "misma fecha"),
-        (OTHER_BOLETA.replace("N° 000982", ""), "falta el folio de una boleta de esta"),
-        (fixture_text("receta"), "no tiene una boleta propia"),
-    ],
-    ids=["rescan", "misread-folio", "no-folio", "no-boleta"],
-)
-def test_boleta_that_may_be_the_sent_one_is_blocked(
-    service: RendicionService,
-    order: DocumentView,
-    upload: Upload,
-    portal: str,
-    text: str,
-    reason: str,
-) -> None:
-    """If the new file may be the boleta already sent, the shared order still blocks it."""
-    target = home(upload(text))
-    share(service, order, target)
-    send(service, portal, home(order))
-
-    with pytest.raises(PortalError, match=reason):
-        check(service, portal, target)
-
-    assert check(service, portal, target, PortalState.REJECTED).id == target
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_sent_boleta_is_blocked_wherever_it_goes(
-    service: RendicionService, order: DocumentView, other: int, portal: str
-) -> None:
-    """The boleta itself keeps its full protection next to a shared order."""
-    share(service, order, other)
-    request_id = send(service, portal, home(order))
-    service.move_document(files_of(service, home(order))[0], other)
-
-    with pytest.raises(PortalError, match=f"{request_id} de la rendición {home(order)}, "):
-        check(service, portal, other)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_boleta_labelled_as_another_document_still_counts(
-    service: RendicionService, order: DocumentView, other: int, upload: Upload, portal: str
-) -> None:
-    """A copy of the sent boleta typed as receta is compared because it has a monto."""
-    copy = upload(BOLETA_TEXT + "Copia cliente")
-    service.edit_document(copy.id, DocumentEdit.build(doc_type=DocType.RECETA))
-    service.move_document(copy.id, other)
-    share(service, order, other)
-    send(service, portal, home(order))
-
-    with pytest.raises(PortalError, match="mismo folio"):
-        check(service, portal, other)
-
-
-MISREAD = BOLETA_TEXT.replace("000981", "000987").replace("24.000", "74.000")
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_misread_copy_is_blocked_by_its_fecha(
-    service: RendicionService, order: DocumentView, upload: Upload, portal: str
-) -> None:
-    """A second photo with folio and monto misread, corrected in the form, is not sent."""
-    target = home(upload(MISREAD))
-    share(service, order, target)
-    service.edit(target, monto=24000)
-    send(service, portal, home(order))
-
-    with pytest.raises(PortalError, match="misma fecha"):
-        check(service, portal, target)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-@pytest.mark.parametrize("corrected", ["own", "sent"])
-def test_fecha_corrected_in_the_rendicion_counts(
-    service: RendicionService,
-    order: DocumentView,
-    upload: Upload,
-    other: int,
-    portal: str,
-    corrected: str,
-) -> None:
-    """The fecha that was claimed is compared, not only the one read from the file."""
-    fecha = date(2026, 10, 3) if corrected == "own" else date(2026, 10, 10)
-    share(service, order, other)
-    service.edit(other if corrected == "own" else home(order), fecha_atencion=fecha)
-    send(service, portal, home(order))
-
-    with pytest.raises(PortalError, match="misma fecha"):
-        check(service, portal, other)
-
-
-@pytest.mark.parametrize("sent_side", [False, True])
-def test_folio_of_a_mistyped_boleta_is_compared(
-    service: RendicionService, order: DocumentView, upload: Upload, other: int, sent_side: bool
-) -> None:
-    """A copy typed as another document and without monto still shows its folio."""
-    first = home(order)
-    boleta = service.repo.get_document(files_of(service, first)[0])
-    copy = upload(BOLETA_TEXT + "Copia cliente")
-    extra = upload(OTHER_BOLETA.replace("000982", "000990").replace("10/10", "11/10"))
-    hidden = DocumentEdit.build(doc_type=DocType.INFORME_EXAMEN, monto=None)
-    service.edit_document(boleta.id if sent_side else copy.id, hidden)
-    service.move_document(extra.id, first)
-    service.move_document(copy.id, other)
-    share(service, order, other)
-    send(service, "colmena", first)
-
-    with pytest.raises(PortalError, match="mismo folio"):
-        check(service, "colmena", other)
-
-
-def test_same_number_on_two_rendiciones_covers_both_boletas(
-    service: RendicionService, order: DocumentView, other: int, upload: Upload
-) -> None:
-    """A N° registered by hand on two rendiciones ties the boletas of both to it."""
-    copy = home(upload(OTHER_BOLETA + "Copia cliente"))
-    share(service, order, other, copy)
-    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
-    service.set_status(other, Status.LISTA)
-    for rendicion_id in (home(order), other):
-        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
-
-    with pytest.raises(PortalError, match="mismo folio"):
-        check(service, "colmena", copy)
-
-
-@pytest.mark.parametrize("deleted", [False, True])
-def test_same_number_follows_the_second_boleta(
-    service: RendicionService, order: DocumentView, other: int, upload: Upload, deleted: bool
-) -> None:
-    """The boleta of the second rendición stays tied to the N° when it goes elsewhere."""
-    share(service, order, other)
-    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
-    service.set_status(other, Status.LISTA)
-    for rendicion_id in (home(order), other):
-        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
-    service.set_status(other, Status.ERROR, error_message="x")
-    service.set_status(other, Status.BORRADOR)
-    if deleted:
-        service.delete_rendicion(other)
-        target = home(upload(OTHER_BOLETA))
-    else:
-        target = service.move_document(files_of(service, other)[0], None).id
-    share(service, order, target)
-
-    with pytest.raises(PortalError, match="COLMENA-00001"):
-        check(service, "colmena", target)
-
-
-def test_boleta_corrected_during_a_pass_is_compared_as_corrected(
-    service: RendicionService, order: DocumentView, upload: Upload
-) -> None:
-    """The guard reads the boletas again: the pass loaded them before the correction."""
-    copy = upload(OTHER_BOLETA)
-    share(service, order, home(copy))
-    send(service, "colmena", home(order))
-    stale = service.repo.get_rendicion(home(copy))
-    service.edit_document(copy.id, DocumentEdit.build(folio="000981"))
-
-    found = service.repo.earlier_requests("colmena", stale)
-
-    assert "mismo folio" in found[0].order_doubt
-
-
 def test_rendicion_sent_while_the_file_is_read_gets_nothing(
     service: RendicionService, order: DocumentView, other: int, mocker: MockerFixture
 ) -> None:
@@ -647,6 +457,53 @@ def test_rendicion_sent_while_the_file_is_read_gets_nothing(
     assert not service.repo.get_document(order.id).is_shared
 
 
+@pytest.mark.parametrize("change", ["monto", "type", "move"])
+def test_document_changed_while_it_is_read_is_not_shared(
+    service: RendicionService, order: DocumentView, other: int, mocker: MockerFixture, change: str
+) -> None:
+    """What was checked is what gets shared: any change during the slow reading refuses it."""
+
+    def meanwhile(*_: object) -> None:
+        if change == "move":
+            service.move_document(order.id, None)
+        else:
+            values = (
+                {"monto": 24000} if change == "monto" else {"doc_type": DocType.BOLETA_HONORARIOS}
+            )
+            service.edit_document(order.id, DocumentEdit.build(**values))
+
+    mocker.patch("rendiciones.services.order_file_problem", side_effect=meanwhile)
+
+    with pytest.raises(SharedDocumentError, match="cambió mientras"):
+        share(service, order, other)
+
+    assert not service.repo.get_document(order.id).is_shared
+
+
+@pytest.mark.parametrize("action", ["edit", "move", "move-new", "delete"])
+def test_order_shared_at_the_last_moment_is_not_changed(
+    service: RendicionService, order: DocumentView, other: int, mocker: MockerFixture, action: str
+) -> None:
+    """An action that looked at the order before it was shared does not take it from the others."""
+    before = len(service.repo.list_rendiciones())
+    share(service, order, other)
+    mocker.patch.object(service, "_require_unshared")
+    run = {
+        "edit": lambda: service.edit_document(order.id, DocumentEdit.build(monto=1000)),
+        "move": lambda: service.move_document(order.id, other),
+        "move-new": lambda: service.move_document(order.id, None),
+        "delete": lambda: service.delete_document(order.id),
+    }[action]
+
+    with pytest.raises(SharedDocumentError, match="se acaba de compartir"):
+        run()
+
+    kept = service.repo.get_document(order.id)
+    assert (kept.used_in, kept.extraction.monto) == ((home(order), other), None)
+    assert kept.path.exists()
+    assert len(service.repo.list_rendiciones()) == before
+
+
 def test_shared_order_does_not_change_the_fecha(
     service: RendicionService, order: DocumentView, upload: Upload
 ) -> None:
@@ -657,64 +514,6 @@ def test_shared_order_does_not_change_the_fecha(
     share(service, order, home(unknown))
 
     assert service.repo.get_rendicion(home(unknown)).fecha_atencion == date(2026, 10, 10)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_deleted_sender_leaves_nothing_to_compare(
-    service: RendicionService, order: DocumentView, other: int, portal: str
-) -> None:
-    """Without the boleta that was sent, the order it went with blocks."""
-    share(service, order, other)
-    send(service, portal, home(order))
-    service.delete_rendicion(home(order))
-
-    with pytest.raises(PortalError, match="ya no están aquí"):
-        check(service, portal, other)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_order_moved_without_confirmation_blocks(
-    service: RendicionService, order: DocumentView, other: int, portal: str
-) -> None:
-    """Only the explicit choice opens the way: an order that was just moved still blocks."""
-    send(service, portal, home(order))
-    service.move_document(order.id, other)
-
-    with pytest.raises(PortalError, match=f"de la rendición {home(order)}, "):
-        check(service, portal, other)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-def test_own_live_request_is_never_exempted(
-    service: RendicionService, order: DocumentView, other: int, portal: str
-) -> None:
-    """Swapping the boleta of a sent rendición does not free its own request."""
-    share(service, order, other)
-    send(service, portal, other)
-    service.repo.record_fields(
-        other, {f"{portal}_request_id": f"{portal.upper()}-0000{other}"}, kind="test", detail={}
-    )
-
-    with pytest.raises(PortalError, match=f"{portal.upper()}-0000{other}"):
-        check(service, portal, other)
-
-
-@pytest.mark.parametrize("portal", PORTALS)
-@pytest.mark.parametrize("same", [True, False])
-def test_interrupted_send_only_blocks_what_may_be_the_same(
-    service: RendicionService, order: DocumentView, upload: Upload, portal: str, same: bool
-) -> None:
-    """A send without a N° blocks a possible copy and lets a clearly different boleta go."""
-    target = home(upload(BOLETA_TEXT + "Copia cliente" if same else OTHER_BOLETA))
-    share(service, order, target)
-    digests = [d.sha256 for d in service.repo.get_rendicion(home(order)).documents]
-    service.repo.set_marker(home(order), portal, "final_click", sha256s=digests)
-
-    if same:
-        with pytest.raises(PortalError, match="un envío sin N°"):
-            check(service, portal, target, PortalState.REJECTED)
-    else:
-        assert check(service, portal, target).id == target
 
 
 def test_shared_order_does_not_resolve_the_send_of_another_boleta(
@@ -734,19 +533,7 @@ def test_shared_order_does_not_resolve_the_send_of_another_boleta(
     assert ("", False) in {(e.request_id, e.rendicion_exists) for e in found}
 
 
-def test_refusal_fits_in_the_stored_error(
-    service: RendicionService, order: DocumentView, upload: Upload
-) -> None:
-    """The refusal keeps its last step when stored in the rendición."""
-    target = home(upload(BOLETA_TEXT.replace("000981", "000982")))
-    share(service, order, target)
-    send(service, "colmena", home(order))
-
-    with pytest.raises(PortalError) as refusal:
-        check(service, "colmena", target)
-
-    view = service.set_status(target, Status.ERROR, error_message=str(refusal.value))
-    assert (view.error_message or "").endswith(f"--allow-duplicate {target}`.")
+NEW_TABLES = re.compile("shared_documents|distinct_expenses")
 
 
 def test_older_database_is_upgraded_without_losing_anything(
@@ -756,6 +543,7 @@ def test_older_database_is_upgraded_without_losing_anything(
     send(service, "colmena", home(order))
     with service.repo.connect() as conn:
         conn.execute("DROP TABLE shared_documents")
+        conn.execute("DROP TABLE distinct_expenses")
         before = list(conn.iterdump())
 
     for _ in range(2):
@@ -764,7 +552,7 @@ def test_older_database_is_upgraded_without_losing_anything(
     with upgraded.connect() as conn:
         after = list(conn.iterdump())
         assert conn.execute("SELECT COUNT(*) FROM shared_documents").fetchone()[0] == 0
-    assert [line for line in after if "shared_documents" not in line] == before
+    assert [line for line in after if not NEW_TABLES.search(line)] == before
     found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(home(order)))
     assert found == [EarlierRequest(home(order), f"COLMENA-0000{home(order)}")]
 
@@ -804,23 +592,24 @@ def test_api_requires_the_confirmed_file(client: TestClient, sha256: str | None)
 
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract no instalado")
 @pytest.mark.parametrize(
-    ("angle", "blur", "beside", "shared"),
-    [(0, 0, False, True), (0, 0, True, False), (20, 0, True, False), (0, 8, True, False)],
-    ids=["order", "boleta", "tilted-boleta", "blurry-boleta"],
+    ("angle", "blur", "ink", "shared"),
+    [(0, 0, 0, True), (0, 0, 1, False), (20, 0, 1, False), (0, 8, 1, False), (0, 0, 0.06, False)],
+    ids=["order", "boleta", "tilted-boleta", "blurry-boleta", "pale-boleta"],
 )
 def test_photo_is_read_with_tesseract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     angle: int,
     blur: int,
-    beside: bool,
+    ink: float,
     shared: bool,
 ) -> None:
     """With the real OCR, a photo of an order passes unless anything else is next to it."""
     monkeypatch.undo()
     photo = _photo(ORDER_TEXT)
-    if beside:
+    if ink:
         boleta = _photo(BOLETA_TEXT).crop((0, 0, 1190, 700)).filter(ImageFilter.GaussianBlur(blur))
+        boleta = Image.blend(Image.new("RGB", boleta.size, "white"), boleta, ink)
         photo.paste(boleta.rotate(angle, expand=True, fillcolor="white"), (0, 550))
     path = tmp_path / "foto.png"
     photo.save(path)

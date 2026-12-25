@@ -13,7 +13,12 @@ from typing import Protocol
 
 from playwright.sync_api import Page
 
-from rendiciones.automation.base import PortalError, PortalState, StatusResult
+from rendiciones.automation.base import (
+    PortalError,
+    PortalState,
+    StatusResult,
+    UncomparedExpenseError,
+)
 from rendiciones.config import FILE_MODE, ensure_private_dir
 from rendiciones.db import EarlierRequest, SubmissionMarker
 from rendiciones.domain import RendicionView
@@ -91,14 +96,36 @@ def shared_documents_error(portal: str, earlier: EarlierRequest, rendicion_id: i
 
 
 def shared_order_error(portal: str, earlier: EarlierRequest, rendicion_id: int) -> PortalError:
-    """Refusal when only the orden médica is shared but the boletas cannot be told apart."""
-    request = f"la solicitud N° {earlier.request_id}" if earlier.request_id else "un envío sin N°"
+    """Refusal when only an orden médica is shared but the files that were sent are gone."""
     return PortalError(
-        f"Esta rendición comparte una orden médica con {request} de la rendición "
-        f"{earlier.rendicion_id} en {portal}, y no se pudo descartar que sea el mismo cobro: "
-        f"{earlier.order_doubt}. No se envió. Revisa las boletas y corrige sus datos en borrador; "
-        f"si de verdad son cobros distintos, {resend_hint(rendicion_id)}."
+        f"Esta rendición comparte una orden médica con {_request_of(earlier)} de la rendición "
+        f"{earlier.rendicion_id} en {portal}, y los archivos de ese envío ya no están aquí para "
+        f"compararlos, así que no se envió. Revisa el portal{_clear_marker_hint(portal, earlier)}; "
+        f"si es otro cobro, {resend_hint(rendicion_id)}."
     )
+
+
+def uncompared_error(portal: str, earlier: EarlierRequest, rendicion_id: int) -> PortalError:
+    """The request shares only an orden médica: a person has to compare the boletas."""
+    others = " y ".join(f"#{other}" for other in earlier.to_compare)
+    return UncomparedExpenseError(
+        f"La rendición {rendicion_id} comparte una orden médica con {_request_of(earlier)} en "
+        f"{portal}. Queda pendiente hasta que la compares con {others} en la app y confirmes que "
+        f"son gastos distintos{_clear_marker_hint(portal, earlier)}."
+    )
+
+
+def _request_of(earlier: EarlierRequest) -> str:
+    if earlier.request_id:
+        return f"la solicitud N° {earlier.request_id}"
+    return "un envío interrumpido, sin N°,"
+
+
+def _clear_marker_hint(portal: str, earlier: EarlierRequest) -> str:
+    if earlier.request_id:
+        return ""
+    command = f"`rendiciones clear-marker {earlier.rendicion_id} {portal.lower()}`"
+    return f"; si ese envío no existe en el portal, ejecuta {command}"
 
 
 def refuse_if_already_sent(
@@ -108,6 +135,8 @@ def refuse_if_already_sent(
     status_of: Callable[[str], StatusResult],
 ) -> None:
     """Raise unless the portal shows every earlier request with these documents as rejected."""
+    name = portal.capitalize()
+    uncompared: PortalError | None = None
     for earlier in ledger.earlier_requests(portal, rendicion):
         if earlier.request_id and status_of(earlier.request_id).state == PortalState.REJECTED:
             continue
@@ -118,10 +147,14 @@ def refuse_if_already_sent(
             earlier.rendicion_id,
         )
         if earlier.request_id and earlier.rendicion_id == rendicion.id:
-            raise unrejected_request_error(portal.capitalize(), earlier.request_id, rendicion.id)
-        if earlier.order_doubt:
-            raise shared_order_error(portal.capitalize(), earlier, rendicion.id)
-        raise shared_documents_error(portal.capitalize(), earlier, rendicion.id)
+            raise unrejected_request_error(name, earlier.request_id, rendicion.id)
+        if earlier.files_missing:
+            raise shared_order_error(name, earlier, rendicion.id)
+        if not earlier.to_compare:
+            raise shared_documents_error(name, earlier, rendicion.id)
+        uncompared = uncompared or uncompared_error(name, earlier, rendicion.id)
+    if uncompared is not None:
+        raise uncompared
 
 
 class Clock(Protocol):
