@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -60,6 +60,7 @@ from rendiciones.services import (
     amount_needs_confirmation,
 )
 from rendiciones.storage import UploadError
+from rendiciones.summary import MIN_YEAR, yearly_summary
 from rendiciones.workflow import (
     ACCOUNTS,
     Workflow,
@@ -611,6 +612,12 @@ def create_app(
     def reset_workflow() -> dict[str, Any]:
         """Go back to the default workflow (Colmena → Chubb)."""
         return workflow_json(workflows.reset())
+
+    @app.get("/api/summary")
+    def summary(year: Annotated[int | None, Query(ge=MIN_YEAR, le=9999)] = None) -> dict[str, Any]:
+        """What was spent, covered, pending and not covered, by year of the attention date."""
+        rendiciones = service.repo.list_rendiciones()
+        return yearly_summary(rendiciones, workflows.read(), date.today().year, year)
 
     @app.get("/api/meta")
     def meta() -> dict[str, Any]:
