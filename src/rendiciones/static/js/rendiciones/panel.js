@@ -1,5 +1,6 @@
 // Side panel for one rendición: blockers, status actions, fields, documents and history.
 
+import { isShared, shareMenuItems, usesLine } from "./share.js";
 import {
   $, api, docLabel, el, ENUMS, fmtDate, fmtDateTime, fmtMoney, fmtRut, icon, keepFocus, LABELS, pct, plural,
   statusLabel, tipoLabel,
@@ -10,7 +11,6 @@ import {
   deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
-import { isShared, shareMenuItems, usesLine } from "./share.js";
 import { statusBadge } from "./list.js";
 import { blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
 

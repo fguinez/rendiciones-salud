@@ -324,9 +324,9 @@ src/rendiciones/
   domain.py        tipos de documento, prestaciones, estados y transiciones
   db.py            SQLite (consultas parametrizadas), historial de eventos
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
-  sharing.py       cuándo una orden compartida no bloquea el envío de otra boleta
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
+  sharing.py       cuándo una orden compartida no bloquea el envío de otra boleta
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional
   bank/            verificación de abonos: cartola.py (parseo de la cartola), matching.py
                    (calce glosa + suma de montos), expected.py (monto esperado),
