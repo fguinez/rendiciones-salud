@@ -11,7 +11,6 @@ from typing import BinaryIO
 
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import Repository
-from rendiciones.deadlines import date_doubt
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -309,12 +308,11 @@ class RendicionService:
             raise DateNotConfirmedError(
                 f"La fecha de la rendición {rendicion_id} cambió: revísala y vuelve a confirmarla"
             )
-        if date_doubt(rendicion) is not None:
-            detail = {
-                "fecha": fecha.isoformat(),
-                "document_ids": sorted(d.id for d in rendicion.support_documents),
-            }
-            self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
+        detail = {
+            "fecha": fecha.isoformat(),
+            "document_ids": sorted(d.id for d in rendicion.support_documents),
+        }
+        self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
         return self.repo.get_rendicion(rendicion_id)
 
     def restore_grouping(self, rendicion_id: int, confidence: float, reason: str) -> RendicionView:
