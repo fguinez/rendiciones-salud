@@ -466,6 +466,12 @@ def create_app(
         """One rendición with absolute document paths."""
         return view(service.repo.get_rendicion(rendicion_id))
 
+    @app.get("/api/rendiciones/{rendicion_id}/checklist")
+    def get_checklist(rendicion_id: int) -> list[dict[str, Any]]:
+        """What it lacks (``falta``) or should be checked (``revisa``) before it is sent."""
+        chubb = workflows.read().includes("chubb")
+        return [asdict(item) for item in service.checklist(rendicion_id, chubb=chubb)]
+
     @app.patch("/api/rendiciones/{rendicion_id}")
     def patch_rendicion(rendicion_id: int, body: RendicionPatch) -> dict[str, Any]:
         """Edit tipo de prestación, fecha de atención or monto."""

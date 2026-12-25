@@ -86,26 +86,26 @@ export function missingFields(r) {
   ].filter(Boolean);
 }
 
-/** Why a rendición cannot move forward, most important first. */
+/** Why a rendición cannot move forward, most important first. The panel's checklist also covers the ``checked``. */
 export function blockers(r) {
   const out = [];
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
   if (r.status === "borrador") {
-    for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}` });
+    for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}`, checked: true });
     if (r.grouping_confidence < LOW_GROUPING) {
-      out.push({ level: "warn", text: `Confianza baja de agrupación (${Math.round(r.grouping_confidence * 100)}%): ${r.grouping_reason}` });
+      out.push({ level: "warn", text: `Confianza baja de agrupación (${Math.round(r.grouping_confidence * 100)}%): ${r.grouping_reason}`, target: { kind: "documents" } });
     }
   }
   if (isEditable(r)) {
     const doubtful = supportDocs(r).filter((d) => (d.confidence ?? 1) < LOW_DOC && !(d.edited_fields || []).length);
     if (doubtful.length) {
-      out.push({ level: "warn", text: doubtful.length === 1 ? "1 documento leído con dudas" : `${doubtful.length} documentos leídos con dudas` });
+      out.push({ level: "warn", text: doubtful.length === 1 ? "1 documento leído con dudas" : `${doubtful.length} documentos leídos con dudas`, target: { kind: "document", document_id: doubtful[0].id } });
     }
   }
   out.unshift(...pendingComparisons(r).map((id) => (
-    { level: "bad", text: `Falta compararla con #${id}, que usa la misma orden médica (en Documentos)` })));
+    { level: "bad", text: `Falta compararla con #${id}, que usa la misma orden médica (en Documentos)`, checked: true })));
   return out;
 }
 

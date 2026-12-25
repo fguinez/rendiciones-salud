@@ -1,0 +1,64 @@
+// "Qué falta antes de enviar": what the server finds in a rendición that can still be edited.
+
+import { api, el, icon, keepFocus } from "../core.js";
+import { blockers, state } from "./store.js";
+
+const BOX = "panel-checklist";
+const LABEL = "Qué falta antes de enviar";
+const LIMITS = "La app solo revisa lo que ve aquí. Cada portal hace sus propias revisiones y puede pedir otra cosa.";
+
+let shown = { id: null, source: null, items: null, error: null }; // source: the data it was asked for
+let goTo = () => {};
+
+async function load(id) {
+  const asked = { id, source: state.items, items: shown.id === id ? shown.items : null, error: null };
+  shown = asked;
+  try {
+    asked.items = await api("GET", `/api/rendiciones/${id}/checklist`);
+  } catch (err) {
+    asked.items = null;
+    asked.error = err.message;
+  }
+  if (shown !== asked) return; // something changed meanwhile and it was asked again
+  asked.done = true;
+  const box = document.getElementById(BOX);
+  const r = state.byId.get(id);
+  if (box && r) keepFocus(() => box.replaceWith(content(r)));
+}
+
+function line(r, { level, text, target }) {
+  const tone = level === "falta" || level === "bad" ? "bad" : "warn";
+  return el("li", { class: tone }, icon("alert"), target
+    ? el("button", { class: "link-button", type: "button", "data-focus-key": `check-${text}`, onclick: () => goTo(r, target) }, text)
+    : el("span", {}, text));
+}
+
+function group(title, r, items) {
+  if (!items.length) return null;
+  return [el("p", { class: "callout-title" }, title), el("ul", { "aria-label": title }, items.map((i) => line(r, i)))];
+}
+
+function content(r) {
+  const { items, error, done } = shown;
+  const attrs = { id: BOX, role: "group", "aria-label": LABEL, "aria-busy": done ? null : "true" };
+  if (!items && !error) return el("div", { ...attrs, class: "callout" }, el("span", {}, "Revisando qué falta…"));
+  // The server already covers some of the blockers of the list.
+  const all = [...(items || []), ...blockers(r).filter((b) => error || !b.checked)];
+  const stops = (i) => i.level === "falta" || i.level === "bad";
+  if (!all.length && !error) {
+    return el("div", { ...attrs, class: "callout info" }, icon("search"),
+      el("span", {}, `No encontramos nada pendiente. ${LIMITS}`));
+  }
+  return el("div", { ...attrs, class: "callout warn checklist" },
+    error ? el("p", {}, `No se pudo revisar todo lo que falta: ${error}`) : null,
+    group("Falta resolver para poder enviarla", r, all.filter(stops)),
+    group("Conviene revisar", r, all.filter((i) => !stops(i))),
+    el("p", { class: "small-print" }, LIMITS));
+}
+
+/** The checklist of ``r``, asked again whenever the data changed; ``onGo`` opens what a line names. */
+export function checklistBox(r, onGo) {
+  goTo = onGo;
+  if (shown.id !== r.id || shown.source !== state.items) load(r.id);
+  return content(r);
+}

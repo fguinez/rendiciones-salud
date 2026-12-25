@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
+from rendiciones.checklist import Item, checklist
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import Repository
 from rendiciones.domain import (
@@ -268,6 +269,13 @@ class RendicionService:
             raise SharedDocumentError("Ese documento no se comparte con esta rendición")
         self.repo.unshare_document(doc_id, rendicion_id)
         self._after_removal(rendicion_id, [doc_id])
+
+    def checklist(self, rendicion_id: int, *, chubb: bool = True) -> list[Item]:
+        """What a rendición lacks or should be checked before it is sent; only reports."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.status not in EDITABLE_STATUSES:
+            return []
+        return checklist(self.repo, rendicion, self.settings.tmp_dir, date.today(), chubb=chubb)
 
     def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
         """Rendiciones to compare with this one before sending it, as they share an order."""

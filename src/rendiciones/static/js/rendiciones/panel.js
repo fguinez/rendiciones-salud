@@ -1,5 +1,6 @@
 // Side panel for one rendición: blockers, status actions, fields, documents and history.
 
+import { checklistBox } from "./checklist.js";
 import { comparisonsBox } from "./compare.js";
 import { isShared, shareMenuItems, usesLine } from "./share.js";
 import {
@@ -106,13 +107,29 @@ function head(r) {
 
 function blockersBox(r) {
   const list = blockers(r);
-  if (!list.length) {
-    if (r.status === "borrador") return el("div", { class: "callout ok" }, icon("check"), el("span", {}, "Tiene todo lo necesario. Márcala como lista para que salga en la próxima pasada."));
-    return null;
-  }
+  if (!list.length) return null;
   return el("div", { class: "callout warn", role: "group", "aria-label": "Qué falta" },
-    el("p", { class: "callout-title" }, r.status === "borrador" ? "Antes de enviarla" : "Requiere atención"),
+    el("p", { class: "callout-title" }, "Requiere atención"),
     el("ul", {}, list.map((b) => el("li", { class: b.level }, icon("alert"), b.text))));
+}
+
+/** Open and focus what a line of the checklist is about. */
+function goTo(r, target) {
+  if (target.kind === "document") {
+    panel.expanded.add(target.document_id);
+    render();
+  }
+  const keys = {
+    field: [`r-${target.field}`],
+    document: [`d${target.document_id}-${target.field}`, `doc-${target.document_id}`],
+    compare: [`compare-${r.id}-${target.rendicion_id}`],
+  }[target.kind] || [];
+  const history = $("#panel .history");
+  if (target.kind === "history") history.open = true;
+  const node = keys.map((key) => document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)).find(Boolean)
+    || (target.kind === "history" ? $("summary", history) : $("#docs-title"));
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block: "center" });
 }
 
 function statusActions(r) {
@@ -380,7 +397,7 @@ function docsSection(r) {
   const receipts = r.documents.filter((d) => d.role !== "soporte");
   return el("section", { class: "drawer-section", "aria-labelledby": "docs-title" },
     el("div", { class: "section-head" },
-      el("h3", { id: "docs-title" }, `Documentos (${support.length})`),
+      el("h3", { id: "docs-title", tabindex: "-1" }, `Documentos (${support.length})`),
       isEditable(r) && support.length ? el("span", { class: "muted small-print hide-narrow" }, "Arrastra uno a otra fila para moverlo") : null),
     comparisonsBox(r, preview),
     support.length ? el("ul", { class: "doc-list" }, support.map((d) => docItem(r, d)))
@@ -447,7 +464,7 @@ export function render() {
   keepFocus(() => {
     if (!r) { drawer.replaceChildren(loadingBody()); return; }
     drawer.replaceChildren(head(r), el("div", { class: "drawer-body" },
-      blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
+      isEditable(r) ? checklistBox(r, goTo) : blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
   });
   const body = drawer.querySelector(".drawer-body");
   if (body) body.scrollTop = scroll;
