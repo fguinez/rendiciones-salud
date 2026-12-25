@@ -6,7 +6,9 @@ export const EDITABLE = new Set(["borrador", "lista"]);
 // Grouping scores: 0.95 folio, 0.85 RUT+fecha, 0.75 carpeta, 0.7 orden↔boleta same day, 0.6 otherwise.
 export const LOW_GROUPING = 0.7;
 export const LOW_DOC = 0.7;
-export const AMOUNT_WARNING = "El monto puede sumar más de una boleta";
+/** Why the monto needs a person to confirm it. */
+export const amountWarning = (r) => (r.monto_no_coincide
+  ? "El monto escrito no coincide con las boletas" : "El monto puede sumar más de una boleta");
 
 export const state = {
   items: [],
@@ -91,7 +93,7 @@ export function blockers(r) {
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
-  if (r.monto_por_confirmar) out.push({ level: "amount", text: AMOUNT_WARNING });
+  if (r.monto_por_confirmar) out.push({ level: "amount", text: amountWarning(r) });
   if (r.status === "borrador") {
     for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}` });
     if (lowGrouping(r) && !r.monto_por_confirmar) {

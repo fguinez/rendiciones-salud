@@ -56,6 +56,7 @@ from rendiciones.services import (
     NotEditableError,
     RendicionService,
     amount_confirmed,
+    amount_differs,
     amount_needs_confirmation,
 )
 from rendiciones.storage import UploadError
@@ -242,7 +243,8 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "grouping_confidence": r.grouping_confidence,
         "grouping_reason": r.grouping_reason,
         "monto_por_confirmar": amount_needs_confirmation(r),
-        "monto_confirmado": amount_confirmed(r),
+        "monto_no_coincide": amount_differs(r),
+        "monto_confirmado": amount_confirmed(r) and not r.amount_review.typed,
         "fields_locked": r.fields_locked,
         "error_message": r.error_message,
         "status_before_error": r.status_before_error.value if r.status_before_error else None,

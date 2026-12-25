@@ -210,13 +210,13 @@ class BankPaymentView:
 class AmountReview:
     """What the user already decided about a rendición's monto.
 
-    A typed monto stays reviewed until it is recomputed; a confirmed one only while the monto
-    and the boletas (``document_ids``) are the ones the user saw.
+    Typing a monto also confirms it. A confirmation counts only while the monto and the boletas
+    (``document_ids``) are the ones the user saw. A ``typed`` monto is never recomputed on its own.
     """
 
     typed: bool = False
     confirmed_monto: int | None = None
-    document_ids: frozenset[int] = frozenset()
+    document_ids: frozenset[int] | None = frozenset()  # None: typed before they were recorded
 
 
 @dataclass(frozen=True)

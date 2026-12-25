@@ -18,7 +18,8 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
    `borrador` with a confidence and reason.
 4. The user reviews/edits in the UI and marks it `lista`. A monto that may add up several boletas
    (`grouping.may_sum_boletas`) must be confirmed first: `services.set_status` refuses it, and the
-   confirmation lives in the `events` table (`monto_confirmado`).
+   confirmation lives in the `events` table (`monto_confirmado`, or `editada` when typed) and is
+   void once the boletas change.
 5. **Pipeline** (`pipeline.py`, `Pipeline.run_once`): submits `lista` rendiciones to
    Colmena, polls, downloads and attaches the comprobante de bonificación on approval,
    submits to Chubb, polls, fetches Chubb's liquidación, and runs the bank checks. Which

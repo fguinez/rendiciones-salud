@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import io
+import sqlite3
 from collections.abc import Callable
 
 import pytest
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 
 from conftest import render_pdf
-from rendiciones.domain import DocumentEdit, Status, TipoPrestacion
+from rendiciones.domain import DocRole, DocumentEdit, Status, TipoPrestacion
 from rendiciones.services import (
     AmountNotConfirmedError,
     NotEditableError,
@@ -64,6 +66,17 @@ def doubtful(add_boletas: AddBoletas) -> int:
 def needs(service: RendicionService, rid: int) -> bool:
     """Whether the rendición still asks for its monto to be confirmed."""
     return amount_needs_confirmation(service.repo.get_rendicion(rid))
+
+
+def force_lista(service: RendicionService, rid: int) -> None:
+    """Leave it lista without the check, like a row from before it existed."""
+    service.repo.transition(rid, Status.LISTA, kind="estado", detail={})
+
+
+def attach_boleta(service: RendicionService, rid: int, *boleta: str) -> None:
+    """Attach an invented boleta straight to the rendición."""
+    pdf = io.BytesIO(render_pdf(boleta_text(*boleta)))
+    service.attach_file(rid, pdf, "otra.pdf", DocRole.SOPORTE)
 
 
 def test_unconfirmed_sum_cannot_become_lista(service: RendicionService, doubtful: int) -> None:
@@ -197,6 +210,7 @@ def test_document_edit_that_makes_the_amount_doubtful_demotes(
 
 def test_error_retry_needs_the_confirmation(service: RendicionService, doubtful: int) -> None:
     """Retrying from error does not skip the question."""
+    force_lista(service, doubtful)
     service.set_status(doubtful, Status.ERROR, "Falla de prueba")
 
     with pytest.raises(AmountNotConfirmedError):
@@ -204,6 +218,114 @@ def test_error_retry_needs_the_confirmation(service: RendicionService, doubtful:
 
     service.confirm_amount(doubtful, 56000)
     assert not needs(service, doubtful)
+
+
+def test_attaching_a_boleta_voids_the_confirmation(
+    service: RendicionService, doubtful: int
+) -> None:
+    """A boleta attached to a confirmed lista updates the monto and returns it to borrador."""
+    service.confirm_amount(doubtful, 56000)
+    service.set_status(doubtful, Status.LISTA)
+
+    attach_boleta(service, doubtful, "KINESIOLOGÍA", "40.000", "4503")
+
+    rendicion = service.repo.get_rendicion(doubtful)
+    assert (rendicion.monto, rendicion.status) == (96000, Status.BORRADOR)
+    assert amount_needs_confirmation(rendicion)
+
+
+def test_attaching_to_a_sent_rendicion_keeps_it(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """After it was sent, an attachment changes neither the monto nor the status."""
+    service.repo.transition(lista_rendicion, Status.COLMENA_ENVIADA, kind="estado", detail={})
+    before = service.repo.get_rendicion(lista_rendicion)
+
+    attach_boleta(service, lista_rendicion, "KINESIOLOGÍA", "40.000", "4503")
+
+    after = service.repo.get_rendicion(lista_rendicion)
+    assert (after.monto, after.status) == (before.monto, before.status)
+
+
+@pytest.mark.parametrize("change", ["delete", "move out", "attach"])
+def test_typed_amount_asks_again_when_the_boletas_change(
+    service: RendicionService, doubtful: int, change: str
+) -> None:
+    """A typed monto is kept, but it was typed for other boletas: lista is lost until confirmed."""
+    service.edit(doubtful, monto=56000)
+    service.set_status(doubtful, Status.LISTA)
+    doc = service.repo.get_rendicion(doubtful).documents[1]
+
+    if change == "delete":
+        service.delete_document(doc.id)
+    elif change == "move out":
+        service.move_document(doc.id, None)
+    else:
+        attach_boleta(service, doubtful, "KINESIOLOGÍA", "40.000", "4503")
+
+    rendicion = service.repo.get_rendicion(doubtful)
+    assert (rendicion.monto, rendicion.status) == (56000, Status.BORRADOR)
+    assert amount_needs_confirmation(rendicion)
+    service.confirm_amount(doubtful, 56000)
+    assert service.set_status(doubtful, Status.LISTA).status == Status.LISTA
+
+
+def test_typed_amount_that_matches_what_is_left_is_clear(
+    service: RendicionService, doubtful: int
+) -> None:
+    """Taking out the repeated boleta leaves nothing to ask when the monto is the other's."""
+    service.edit(doubtful, monto=28000)
+
+    service.delete_document(service.repo.get_rendicion(doubtful).documents[1].id)
+
+    assert not needs(service, doubtful)
+
+
+def test_typed_amount_ignores_other_documents(
+    service: RendicionService, doubtful: int, pdf_of: Callable[[str], bytes]
+) -> None:
+    """An orden médica is not a boleta: attaching it keeps the typed monto reviewed."""
+    service.edit(doubtful, monto=40000)
+    service.set_status(doubtful, Status.LISTA)
+
+    service.attach_file(doubtful, io.BytesIO(pdf_of("orden_medica")), "orden.pdf", DocRole.SOPORTE)
+
+    assert service.repo.get_rendicion(doubtful).status == Status.LISTA
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["same boletas", "one deleted"])
+def test_amount_typed_before_the_upgrade(
+    service: RendicionService, doubtful: int, deleted: bool
+) -> None:
+    """An edit saved without its boletas counts until a document is added or taken out."""
+    service.repo.update_fields(doubtful, {"monto": 56000}, lock=True)
+
+    if deleted:
+        service.delete_document(service.repo.get_rendicion(doubtful).documents[1].id)
+
+    assert needs(service, doubtful) is deleted
+
+
+def test_change_during_the_check_cannot_leave_lista(
+    service: RendicionService, add_boletas: AddBoletas, mocker: MockerFixture
+) -> None:
+    """The check and the move to lista are one step: another writer waits for both."""
+    rid = add_boletas(("CONSULTA MÉDICA", "28.000"))
+    locked: list[bool] = []
+
+    def check(_: object) -> bool:
+        with sqlite3.connect(service.repo.db_path, timeout=0) as other:
+            try:
+                other.execute("UPDATE rendiciones SET monto = 1")
+            except sqlite3.OperationalError:
+                locked.append(True)
+        return False
+
+    mocker.patch("rendiciones.services.amount_needs_confirmation", side_effect=check)
+
+    service.set_status(rid, Status.LISTA)
+
+    assert locked == [True]
 
 
 def test_sent_rendicion_cannot_be_confirmed(
