@@ -349,3 +349,18 @@ def test_same_folio_with_other_date_and_amount_stays_apart() -> None:
     groups = group_items(items)
 
     assert [g.doc_ids for g in groups] == [[1], [2]]
+
+
+def test_support_document_does_not_bridge_two_patients() -> None:
+    """An orden without patient RUT cannot join the boletas of two different patients."""
+    items = [
+        boleta(1, folio="4501", monto=28000),
+        boleta(2, folio="4501", monto=28000, patient_rut=OTHER_PATIENT),
+        GroupItem(
+            doc_id=3, doc_type=DocType.ORDEN_MEDICA, provider_rut=LAB, fecha=date(2026, 10, 3)
+        ),
+    ]
+
+    groups = group_items(items)
+
+    assert len(groups) == 2

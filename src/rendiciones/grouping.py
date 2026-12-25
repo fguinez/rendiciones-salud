@@ -140,6 +140,8 @@ def _distinct_payments(a: GroupItem, b: GroupItem) -> bool:
     """
     if a.doc_type not in PAYMENT_TYPES or b.doc_type not in PAYMENT_TYPES:
         return False
+    if not _patients_compatible(a, b):
+        return True
     other_date = bool(a.fecha and b.fecha and a.fecha != b.fecha)
     if a.folio and b.folio:
         other_provider = bool(
