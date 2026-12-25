@@ -121,18 +121,47 @@ CREATE TABLE IF NOT EXISTS bank_payments (
 """
 
 # Rebuilds submitted_documents for requests saved without it (an older version of the app),
-# from the documents a rendición has now plus those taken out of it after the submission.
+# from the documents a rendición has now plus those taken out of it since the submission: its
+# first final click after the previous request, or the registration if it had none. A click whose
+# marker a person cleared before another one does not count, and neither does, as the previous
+# request, a N° that already was of another rendición. A marker without a click since the last N°
+# is a leftover.
 _BACKFILL_SUBMITTED_DOCUMENTS = """
-WITH requests AS (
+WITH numbers AS (
     SELECT rendicion_id, replace(kind, '_enviada', '') AS portal,
-        json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS event_id
+        json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS recorded
     FROM events WHERE kind IN ('colmena_enviada', 'chubb_enviada') GROUP BY 1, 2, 3
     UNION ALL
-    SELECT m.rendicion_id, m.portal, COALESCE(m.request_id, ''), (
-        SELECT MAX(id) FROM events WHERE rendicion_id = m.rendicion_id
-            AND kind = m.portal || '_marcador'
-            AND json_extract(detail_json, '$.state') = 'final_click'
-    ) FROM submission_markers m
+    SELECT rendicion_id, portal, COALESCE(request_id, ''), (SELECT MAX(id) + 1 FROM events)
+    FROM submission_markers
+), markers AS (
+    SELECT id, rendicion_id, replace(kind, '_marcador', '') AS portal,
+        json_extract(detail_json, '$.state') AS state
+    FROM events WHERE kind IN ('colmena_marcador', 'chubb_marcador')
+    UNION ALL
+    SELECT id, rendicion_id, replace(kind, '_marcador_borrado', ''), 'cleared'
+    FROM events WHERE kind IN ('colmena_marcador_borrado', 'chubb_marcador_borrado')
+), steps AS (
+    SELECT *, LEAD(state) OVER (PARTITION BY rendicion_id, portal ORDER BY id) AS next_state
+    FROM markers
+), requests AS (
+    SELECT r.*, COALESCE((
+        SELECT MIN(c.id) FROM steps c
+        WHERE c.rendicion_id = r.rendicion_id AND c.portal = r.portal
+            AND c.state = 'final_click' AND c.id < r.recorded
+            AND (c.next_state IS NOT 'cleared' OR NOT EXISTS (
+                SELECT 1 FROM steps n WHERE n.rendicion_id = c.rendicion_id AND n.portal = c.portal
+                    AND n.state = 'final_click' AND n.id > c.id AND n.id < r.recorded
+            ))
+            AND c.id > COALESCE((
+                SELECT MAX(p.recorded) FROM numbers p WHERE p.rendicion_id = r.rendicion_id
+                    AND p.portal = r.portal AND p.recorded < r.recorded AND NOT EXISTS (
+                        SELECT 1 FROM numbers o WHERE o.portal = p.portal
+                            AND o.request_id = p.request_id AND o.recorded < p.recorded
+                    )
+            ), 0)
+    ), r.recorded) AS event_id
+    FROM numbers r WHERE r.request_id IS NOT NULL
 )
 INSERT OR IGNORE INTO submitted_documents (rendicion_id, portal, request_id, sha256)
 SELECT r.rendicion_id, r.portal, r.request_id, d.sha256
@@ -140,10 +169,12 @@ FROM requests r JOIN documents d ON d.rendicion_id = r.rendicion_id OR d.id IN (
     SELECT j.value FROM events e, json_each(e.detail_json, '$.document_ids') j
     WHERE e.rendicion_id = r.rendicion_id AND e.kind = 'documento_quitado' AND e.id > r.event_id
 )
-WHERE r.request_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM submitted_documents s WHERE s.rendicion_id = r.rendicion_id
-        AND s.portal = r.portal AND s.request_id = r.request_id
+WHERE (r.request_id != '' OR r.event_id < r.recorded) AND NOT EXISTS (
+    SELECT 1 FROM submitted_documents s WHERE s.portal = r.portal AND s.request_id = r.request_id
+        AND (s.rendicion_id = r.rendicion_id
+            OR (s.request_id != '' AND s.rendicion_id NOT IN (SELECT id FROM rendiciones)))
 )
+ORDER BY r.event_id
 """
 
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.

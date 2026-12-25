@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Callable
+from datetime import date
 
 import pytest
 
@@ -13,8 +14,8 @@ from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.config import Settings
 from rendiciones.db import EarlierRequest, Repository
-from rendiciones.domain import RendicionView, Status
-from rendiciones.pipeline import Pipeline, Portal, record_submission
+from rendiciones.domain import RendicionView, Status, TipoPrestacion
+from rendiciones.pipeline import Outcome, Pipeline, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 
 PORTALS = ["colmena", "chubb"]
@@ -265,3 +266,170 @@ def test_interrupted_submission_of_an_older_database_is_rebuilt(
 
     found = upgraded.earlier_requests("chubb", upgraded.get_rendicion(target))
     assert found == [EarlierRequest(lista_rendicion, "")]
+
+
+def digests(service: RendicionService, rendicion_id: int) -> list[str]:
+    """Digests of the files a rendición has now."""
+    return [d.sha256 for d in service.repo.get_rendicion(rendicion_id).documents]
+
+
+def rebuild(service: RendicionService) -> Repository:
+    """Open the database as if an older version had written it."""
+    with service.repo.connect() as conn:
+        conn.execute("DROP TABLE submitted_documents")
+    return Repository(service.repo.db_path)
+
+
+def tied(repo: Repository) -> list[tuple[object, ...]]:
+    """Every file tied to a request, in the order they were linked."""
+    with repo.connect() as conn:
+        return [tuple(r) for r in conn.execute("SELECT rowid, * FROM submitted_documents")]
+
+
+def ready(service: RendicionService, rendicion_id: int) -> int:
+    """Mark a rendición lista, with the monto it lost when its boleta left."""
+    service.edit(
+        rendicion_id,
+        tipo_prestacion=TipoPrestacion.CONSULTA_MEDICA,
+        fecha_atencion=date(2026, 1, 5),
+        monto=28000,
+    )
+    if service.repo.get_rendicion(rendicion_id).status != Status.LISTA:
+        service.set_status(rendicion_id, Status.LISTA)
+    return rendicion_id
+
+
+def interrupt(service: RendicionService, rendicion_id: int, portal: str = "colmena") -> None:
+    """Leave a send without its N° after the final click."""
+    sent = digests(service, rendicion_id)
+    service.repo.set_marker(rendicion_id, portal, "final_click", sha256s=sent)
+
+
+@pytest.fixture
+def rejected(service: RendicionService, lista_rendicion: int) -> int:
+    """Rendición whose COLMENA-00001 was rejected, corrected and ready to be sent again."""
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    record_result(service, lista_rendicion, Portal.COLMENA, Outcome.REJECTED)
+    service.set_status(lista_rendicion, Status.BORRADOR)
+    service.set_status(lista_rendicion, Status.LISTA)
+    return lista_rendicion
+
+
+@pytest.mark.parametrize("recovered", [False, True], ids=["by hand", "recovered"])
+@pytest.mark.parametrize("resend", [False, True], ids=["first send", "resend"])
+def test_rebuild_ties_a_boleta_moved_before_its_number_was_known(
+    service: RendicionService,
+    lista_rendicion: int,
+    ingest: Callable[..., int],
+    request: pytest.FixtureRequest,
+    recovered: bool,
+    resend: bool,
+) -> None:
+    """In an older database, files moved out between the final click and the N° are tied to it."""
+    if resend:
+        request.getfixturevalue("rejected")
+    interrupt(service, lista_rendicion)
+    service.move_document(ingest("receta"), lista_rendicion)
+    target = split(service, lista_rendicion)
+    ready(service, lista_rendicion)
+    if recovered:
+        service.repo.set_marker(lista_rendicion, "colmena", "done", "COLMENA-00002")
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00002")
+
+    upgraded = rebuild(service)
+
+    found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(target))
+    assert EarlierRequest(lista_rendicion, "COLMENA-00002") in found
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_rebuild_frees_a_boleta_moved_before_the_send_that_arrived(
+    service: RendicionService, lista_rendicion: int, ingest: Callable[..., int], cleared: bool
+) -> None:
+    """A boleta moved out after a request was settled is not tied to the next one."""
+    service.move_document(ingest("receta"), lista_rendicion)
+    interrupt(service, lista_rendicion)
+    if cleared:
+        service.repo.clear_marker(lista_rendicion, "colmena")
+        service.repo.add_event(lista_rendicion, "colmena_marcador_borrado", {})
+    else:
+        record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+        back_to_borrador(service, lista_rendicion)
+    target = split(service, lista_rendicion)
+    ready(service, lista_rendicion)
+    interrupt(service, lista_rendicion)
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00002")
+
+    upgraded = rebuild(service)
+
+    found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(target))
+    assert EarlierRequest(lista_rendicion, "COLMENA-00002") not in found
+
+
+def test_rebuilt_database_does_not_change_when_opened_again(
+    service: RendicionService, rejected: int
+) -> None:
+    """Opening an upgraded database again neither adds nor changes a tied file."""
+    interrupt(service, rejected)
+    split(service, rejected)
+    before = tied(rebuild(service))
+
+    reopened = Repository(service.repo.db_path)
+
+    assert before
+    assert tied(reopened) == before
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_current_database_does_not_change_when_opened_again(
+    service: RendicionService, lista_rendicion: int, ingest: Callable[..., int], deleted: bool
+) -> None:
+    """The history never adds files to a request this version already tied to what was sent."""
+    interrupt(service, lista_rendicion)
+    target = merge(service, lista_rendicion) if deleted else lista_rendicion
+    service.move_document(ingest("receta"), target)
+    ready(service, target)
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
+    sent = tied(service.repo)
+
+    reopened = Repository(service.repo.db_path)
+
+    assert len(sent) == 2
+    assert tied(reopened) == sent
+
+
+def test_marker_left_by_a_crash_does_not_invent_an_interrupted_send(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """A marker that outlived its N° in an older database adds no unconfirmed send."""
+    interrupt(service, lista_rendicion)
+    with service.repo.connect() as conn:
+        marker = tuple(conn.execute("SELECT * FROM submission_markers").fetchone())
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    with service.repo.connect() as conn:
+        conn.execute("INSERT INTO submission_markers VALUES (?, ?, ?, ?, ?, ?)", marker)
+
+    upgraded = rebuild(service)
+
+    found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(lista_rendicion))
+    assert found == [EarlierRequest(lista_rendicion, "COLMENA-00001")]
+
+
+def test_rebuild_ties_a_boleta_to_the_number_that_corrected_a_wrong_one(
+    service: RendicionService, rejected: int, ingest: Callable[..., int]
+) -> None:
+    """In an older database, a N° of another rendición registered by mistake ends no send."""
+    target = service.move_document(ingest("receta"), None).id
+    service.move_document(ingest("boleta_honorarios"), target)
+    ready(service, target)
+    service.repo.set_marker(target, "colmena", "final_click")
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
+    back_to_borrador(service, target)
+    moved = split(service, target)
+    ready(service, target)
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00002")
+
+    upgraded = rebuild(service)
+
+    found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(moved))
+    assert EarlierRequest(target, "COLMENA-00002") in found
