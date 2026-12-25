@@ -623,6 +623,21 @@ class Repository:
 
     # -------------------------------------------------------------- bank payments
 
+    def colmena_waits(self, limit: int = 20) -> list[tuple[datetime, datetime]]:
+        """(submitted, resolved) times of the latest requests that Colmena approved."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT colmena_submitted_at, colmena_resolved_at FROM rendiciones "
+                "WHERE colmena_resolved_at >= colmena_submitted_at "
+                "AND json_extract(colmena_result_json, '$.outcome') = 'approved' "
+                "ORDER BY colmena_resolved_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            (datetime.fromisoformat(submitted), datetime.fromisoformat(resolved))
+            for submitted, resolved in rows
+        ]
+
     def set_bank_payment(
         self,
         rendicion_id: int,

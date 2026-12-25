@@ -53,6 +53,8 @@ export function syncToolbar() {
   const search = $("#search");
   if (document.activeElement !== search && search.value.trim() !== state.query.q) search.value = state.query.q;
   $("#sort").value = state.query.orden || DEFAULT_SORT;
+  const byDeadline = $('#sort option[value="plazo-asc"]');
+  byDeadline.hidden = byDeadline.disabled = !byDeadline.selected && !state.items.some((r) => r.chubb_deadline);
   const n = facetCount();
   const toggle = $("#filters-toggle");
   toggle.querySelector(".count").textContent = n ? String(n) : "";

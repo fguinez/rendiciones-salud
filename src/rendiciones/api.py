@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
+from rendiciones import deadlines
 from rendiciones.accounts import (
     STATE_FILE,
     AccountService,
@@ -228,8 +229,11 @@ def document_json(doc: DocumentView) -> dict[str, Any]:
     }
 
 
-def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
-    """Serialize a rendición with its documents and per-account progress."""
+def rendicion_json(
+    r: RendicionView, workflow: Workflow, colmena_wait: int | None = None
+) -> dict[str, Any]:
+    """Serialize a rendición with its documents, per-account progress and Chubb deadline."""
+    deadline = deadlines.chubb_deadline(r, workflow, deadlines.local_today(), colmena_wait)
 
     def iso(value: Any) -> Any:
         return value.isoformat() if value is not None else None
@@ -263,6 +267,7 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "chubb_resolved_at": iso(r.chubb_resolved_at),
         "documents": [document_json(d) for d in r.documents],
         "progress": progress(r, workflow),
+        "chubb_deadline": deadline.as_json() if deadline else None,
     }
 
 
@@ -332,8 +337,11 @@ def create_app(
         service, lock, portal_clients or clients_factory(), workflows, bank=bank
     )
 
+    def colmena_wait() -> int | None:
+        return deadlines.usual_colmena_wait(service.repo.colmena_waits())
+
     def view(r: RendicionView) -> dict[str, Any]:
-        return rendicion_json(r, workflows.read())
+        return rendicion_json(r, workflows.read(), colmena_wait())
 
     def workflow_json(workflow: Workflow) -> dict[str, Any]:
         return {
@@ -422,8 +430,8 @@ def create_app(
     @app.get("/api/rendiciones")
     def list_rendiciones(status: Status | None = None) -> list[dict[str, Any]]:
         """List rendiciones, optionally filtered by status."""
-        workflow = workflows.read()
-        return [rendicion_json(r, workflow) for r in service.repo.list_rendiciones(status)]
+        workflow, wait = workflows.read(), colmena_wait()
+        return [rendicion_json(r, workflow, wait) for r in service.repo.list_rendiciones(status)]
 
     @app.get("/api/rendiciones/{rendicion_id}")
     def get_rendicion(rendicion_id: int) -> dict[str, Any]:

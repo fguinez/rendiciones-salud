@@ -58,6 +58,7 @@ continúa).
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
+| `deadlines.py` | Days left to send to Chubb (decided by `check_chubb_date`, as the submission), doubtful dates and the suggested date for Colmena; read-only |
 | `rut.py` | RUT parsing, check digit, formatting |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |

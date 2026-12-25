@@ -207,6 +207,24 @@ cualquier estado → error → (estado anterior | borrador)
 Cada cambio queda en el historial (`events`), junto con los N° de solicitud, resultados,
 montos bonificados/reembolsados y el comprobante de bonificación adjunto.
 
+## Plazo para Chubb
+
+La app solo envía a Chubb atenciones de hasta 60 días: el día 60 todavía sale y el 61 ya no. Es
+una regla de la app, no un plazo informado por la aseguradora; confírmalo en tu póliza. Mientras
+Chubb esté en el **Flujo** y la rendición no se le haya enviado, la lista y el panel muestran
+cuántos días quedan junto a la **fecha de atención**, contados con el día local del computador y
+con la misma revisión que se hace antes de enviar.
+
+- Pasan a **Requiere atención** las que tienen 10 días o menos, las vencidas y las que no tienen
+  fecha o la tienen en el futuro. La vista se puede ordenar por **Plazo para Chubb**.
+- Dice **fecha dudosa** si se leyó con poca confianza, si no viene de una boleta, si hay una
+  boleta sin fecha o si un documento trae una fecha anterior. Compárala con la boleta: con una
+  fecha mal leída, el plazo también está mal.
+- Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena antes del…**,
+  según los días en que aprobó 8 de cada 10 (de las últimas 20). La demora se cuenta hasta que
+  la app vio la aprobación. Si faltan 3 días o menos para esa fecha, también requiere atención.
+- `rendiciones status` muestra los mismos plazos, del más próximo al más lejano.
+
 ## Automatización de portales
 
 `rendiciones.automation.base` define los protocolos:
@@ -270,6 +288,7 @@ src/rendiciones/
   domain.py        tipos de documento, prestaciones, estados y transiciones
   db.py            SQLite (consultas parametrizadas), historial de eventos
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
+  deadlines.py     días que quedan para enviar a Chubb y fecha sugerida para Colmena
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional

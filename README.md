@@ -42,7 +42,7 @@ las cuentas de los portales en la pestaña **Cuentas**.
 | `make monitor` | Repite `run` cada hora |
 | `make login PORTAL=chubb` | Inicia sesión en un portal (`colmena`, `chubb`) |
 | `make accounts ARGS="set colmena"` | Guarda la cuenta de un portal en el llavero (sin `ARGS`, las lista) |
-| `make status` · `make list` | Resumen y listado de rendiciones |
+| `make status` · `make list` | Resumen con los plazos para Chubb y listado de rendiciones |
 | `make bank-check` | Lista abonos de aseguradoras en la cartola del Banco de Chile |
 | `make privacy` | Revisa que no haya datos personales en los archivos versionados |
 | `make check` | Lint, tipos, datos personales y tests |
