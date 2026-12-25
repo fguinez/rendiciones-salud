@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
@@ -217,6 +217,32 @@ class EarlierRequest:
     rendicion_exists: bool = True
     to_compare: tuple[int, ...] = ()  # only a shared orden médica links them: a person decides
     files_missing: bool = False  # same, but what was sent is no longer here to compare
+
+
+def _send_started(
+    history: Sequence[tuple[int, str, Mapping[str, Any]]], portal: str, request_id: str
+) -> int:
+    """Event from which the files of a rendición are those of the request.
+
+    It is the first final click after the previous request, since any of them may be the one that
+    got through, unless a person checked the portal and cleared the marker before another click.
+    Without clicks (registered by hand) it is the registration. In doubt, the earliest one.
+    """
+    clicks: list[int] = []
+    first_click = 0
+    cleared = False
+    for at, kind, detail in history:
+        if kind == f"{portal}_enviada":
+            if request_id and detail.get("request_id") == request_id:
+                return clicks[0] if clicks else at
+            clicks, cleared = [], False
+        elif kind == f"{portal}_marcador_borrado":
+            cleared = True
+        elif kind == f"{portal}_marcador" and detail.get("state") == "final_click":
+            first_click = first_click or at
+            clicks = [at] if cleared else [*clicks, at]
+            cleared = False
+    return clicks[0] if clicks and not request_id else first_click
 
 
 class NotFoundError(LookupError):
@@ -877,22 +903,23 @@ class Repository:
     def _deleted_after(
         conn: sqlite3.Connection, portal: str, rendicion_id: int, request_id: str
     ) -> bool:
-        """Whether a document was deleted from it after the request.
+        """Whether a document was deleted from it since the send that got this N°.
 
         Its digest is unknown if that happened in a version without ``submitted_documents``.
         """
-        row = conn.execute(
-            "SELECT 1 FROM events e, json_each(e.detail_json, '$.document_ids') j "
-            "WHERE e.rendicion_id = :id AND e.kind = 'documento_quitado' AND e.id > COALESCE(("
-            "SELECT MIN(id) FROM events WHERE rendicion_id = :id AND ("
-            "(kind = :portal || '_enviada' "
-            "AND json_extract(detail_json, '$.request_id') = :request) OR "
-            "(kind = :portal || '_marcador' "
-            "AND json_extract(detail_json, '$.state') = 'final_click'))"
-            "), 0) AND j.value NOT IN (SELECT id FROM documents) LIMIT 1",
-            {"id": rendicion_id, "portal": portal, "request": request_id},
-        ).fetchone()
-        return row is not None
+        rows = conn.execute(
+            "SELECT id, kind, detail_json FROM events WHERE rendicion_id = ? AND kind IN "
+            "('documento_quitado', ? || '_enviada', ? || '_marcador', ? || '_marcador_borrado') "
+            "ORDER BY id",
+            (rendicion_id, portal, portal, portal),
+        ).fetchall()
+        history = [(int(r["id"]), str(r["kind"]), json.loads(r["detail_json"])) for r in rows]
+        start = _send_started(history, portal, request_id)
+        here = {int(r[0]) for r in conn.execute("SELECT id FROM documents")}
+        return any(
+            kind == "documento_quitado" and at > start and not here.issuperset(d["document_ids"])
+            for at, kind, d in history
+        )
 
     def _views(
         self, conn: sqlite3.Connection, rendicion_ids: Sequence[int]

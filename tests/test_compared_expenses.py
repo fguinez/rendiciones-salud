@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -22,7 +23,7 @@ from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
 from rendiciones.cli import main
 from rendiciones.config import Settings
-from rendiciones.db import NotFoundError, Repository
+from rendiciones.db import NotFoundError, Repository, _send_started
 from rendiciones.domain import (
     DocRole,
     DocType,
@@ -33,7 +34,14 @@ from rendiciones.domain import (
     Status,
     TipoPrestacion,
 )
-from rendiciones.pipeline import Pipeline, PipelineReport, Portal, record_submission
+from rendiciones.pipeline import (
+    Outcome,
+    Pipeline,
+    PipelineReport,
+    Portal,
+    record_result,
+    record_submission,
+)
 from rendiciones.services import RendicionService
 from test_shared_orders import (
     BOLETA_TEXT,
@@ -461,6 +469,151 @@ def test_boleta_deleted_in_an_older_version_cannot_be_compared(
 
     with pytest.raises(PortalError, match="ya no están aquí"):
         check(service, "colmena", other)
+
+
+def _old(service: RendicionService, settings: Settings) -> None:
+    """Reopen the database as if an older version, without digests, had written it."""
+    with service.repo.connect() as conn:
+        conn.execute("DELETE FROM submitted_documents")
+    service.repo = Repository(settings.db_path)
+
+
+def _register(
+    service: RendicionService, rendicion_id: int, request_id: str, *, clicks: bool
+) -> None:
+    """Send to Colmena, with the marker of the client or registered by hand."""
+    view = service.repo.get_rendicion(rendicion_id)
+    if view.status == Status.BORRADOR:
+        service.set_status(rendicion_id, Status.LISTA)
+    if clicks:
+        digests = [d.sha256 for d in view.documents]
+        service.repo.set_marker(rendicion_id, "colmena", "final_click", sha256s=digests)
+        service.repo.set_marker(rendicion_id, "colmena", "done", request_id)
+    record_submission(service, rendicion_id, Portal.COLMENA, request_id)
+
+
+def _resent(service: RendicionService, sender: int, upload: Upload, *, clicks: bool) -> int:
+    """Send, get a rejection, replace the scan of the boleta and send again; the new scan."""
+    _register(service, sender, "COLMENA-00001", clicks=clicks)
+    record_result(service, sender, Portal.COLMENA, Outcome.REJECTED)
+    service.set_status(sender, Status.BORRADOR)
+    replaced = files_of(service, sender)[0]
+    scan = upload(BOLETA_TEXT + "Copia nítida").id
+    service.move_document(scan, sender)
+    service.delete_document(replaced)
+    _register(service, sender, "COLMENA-00002", clicks=clicks)
+    return scan
+
+
+def _states(request_id: str) -> StatusResult:
+    rejected = request_id == "COLMENA-00001"
+    return StatusResult(PortalState.REJECTED if rejected else PortalState.PENDING)
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("clicks", [False, True])
+def test_corrected_and_resent_can_be_compared(
+    service: RendicionService,
+    settings: Settings,
+    order: DocumentView,
+    other: int,
+    upload: Upload,
+    clicks: bool,
+    old: bool,
+) -> None:
+    """A scan replaced after a rejection says nothing about the request that is live."""
+    sender = home(order)
+    _resent(service, sender, upload, clicks=clicks)
+    if old:
+        _old(service, settings)
+    share(service, order, other)
+    target = service.repo.get_rendicion(other)
+
+    offered = service.comparisons(target)
+    with pytest.raises(UncomparedExpenseError):
+        refuse_if_already_sent(service.repo, "colmena", target, _states)
+    confirm(service, "colmena", other, sender)
+
+    assert [(c.rendicion_id, c.required) for c in offered] == [(sender, True)]
+    refuse_if_already_sent(service.repo, "colmena", target, _states)
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("clicks", [False, True])
+def test_scan_deleted_after_the_live_request_still_blocks(
+    service: RendicionService,
+    settings: Settings,
+    order: DocumentView,
+    other: int,
+    upload: Upload,
+    clicks: bool,
+    old: bool,
+) -> None:
+    """The earlier rejection does not excuse a file deleted after the second request."""
+    sender = home(order)
+    scan = _resent(service, sender, upload, clicks=clicks)
+    service.set_status(sender, Status.ERROR)
+    service.set_status(sender, Status.BORRADOR)
+    service.delete_document(scan)
+    if old:
+        _old(service, settings)
+    share(service, order, other)
+    confirm(service, "colmena", other, sender)
+
+    with pytest.raises(PortalError, match="ya no están aquí"):
+        refuse_if_already_sent(service.repo, "colmena", service.repo.get_rendicion(other), _states)
+
+
+CLICK = ("colmena_marcador", {"state": "final_click"})
+DONE = ("colmena_marcador", {"state": "done"})
+CLEARED = ("colmena_marcador_borrado", {"via": "cli"})
+FIRST, SECOND = (("colmena_enviada", {"request_id": n}) for n in ("N1", "N2"))
+OF_CHUBB = ("chubb_marcador", {"state": "final_click"})
+
+
+@pytest.mark.parametrize(
+    ("history", "request_id", "start"),
+    [
+        ([CLICK, DONE, FIRST], "N1", 1),
+        ([CLICK, DONE, FIRST, CLICK, DONE, SECOND], "N2", 4),
+        ([CLICK, DONE, FIRST, CLICK, DONE, SECOND], "N1", 1),
+        ([CLICK, DONE, FIRST, SECOND], "N2", 4),
+        ([FIRST, SECOND], "N2", 2),
+        ([FIRST, SECOND, FIRST], "N1", 1),
+        ([CLICK, CLICK, FIRST], "N1", 1),
+        ([CLICK, CLEARED, CLICK, FIRST], "N1", 3),
+        ([CLICK, CLEARED, FIRST], "N1", 1),
+        ([CLICK, DONE, FIRST, CLICK], "", 4),
+        ([CLICK, DONE, FIRST, CLICK], "N2", 1),
+        ([OF_CHUBB, CLICK, FIRST], "N1", 2),
+        ([], "N1", 0),
+    ],
+)
+def test_files_of_a_request_count_from_its_first_click(
+    history: list[tuple[str, dict[str, str]]], request_id: str, start: int
+) -> None:
+    """An interrupted click may be the one that got through, so in doubt the earliest counts."""
+    numbered = [(at, kind, detail) for at, (kind, detail) in enumerate(history, start=1)]
+
+    assert _send_started(numbered, "colmena", request_id) == start
+
+
+def test_missing_file_cannot_be_compared_until_it_is_uploaded_again(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """Nobody can have looked at a file that is not on disk; the same upload brings it back."""
+    share(service, order, other)
+    missing = service.repo.get_document(files_of(service, home(order))[0])
+    content = missing.path.read_bytes()
+    missing.path.unlink()
+    token = service.pair(other, home(order))[0].token
+    with pytest.raises(SharedDocumentError, match="no está en el disco"):
+        service.confirm_distinct(other, home(order), token)
+
+    service.ingest(io.BytesIO(content), "boleta.pdf", None, None)
+    service.confirm_distinct(other, home(order), token)
+
+    assert service.pair(other, home(order))[0].confirmed
 
 
 def test_useless_comparison_is_not_offered(

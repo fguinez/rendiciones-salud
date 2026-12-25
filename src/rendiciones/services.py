@@ -279,7 +279,7 @@ class RendicionService:
         pending = {rid for earlier in requests for rid in earlier.to_compare}
         useless = {e.rendicion_id for e in requests if not e.to_compare}
         found = []
-        for rid in sorted((peers | pending) - useless - {rendicion.id}):
+        for rid in sorted((peers - useless | pending) - {rendicion.id}):
             try:
                 pair = self.repo.pair(portal, rendicion.id, rid)
             except LookupError:  # deleted meanwhile
@@ -307,6 +307,13 @@ class RendicionService:
         portal = next_portal(self.repo.get_rendicion(rendicion_id))
         if portal is None:
             raise SharedDocumentError(f"La rendición {rendicion_id} no está por enviarse")
+        for side in self.repo.pair(portal, rendicion_id, other_id).sides:
+            for doc in side.documents:
+                if not doc.path.is_file():
+                    raise SharedDocumentError(
+                        f"«{doc.original_name}», de la #{side.rendicion.id}, no está en el disco y "
+                        "no se puede comparar. Vuelve a subir ese mismo archivo para recuperarlo"
+                    )
         self.repo.confirm_distinct(portal, rendicion_id, other_id, token)
         logger.info("rendiciones %d and %d compared for %s", rendicion_id, other_id, portal)
 
