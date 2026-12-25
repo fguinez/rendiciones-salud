@@ -90,6 +90,17 @@ def shared_documents_error(portal: str, earlier: EarlierRequest, rendicion_id: i
     )
 
 
+def shared_order_error(portal: str, earlier: EarlierRequest, rendicion_id: int) -> PortalError:
+    """Refusal when only the orden médica is shared but the boletas cannot be told apart."""
+    request = f"la solicitud N° {earlier.request_id}" if earlier.request_id else "un envío sin N°"
+    return PortalError(
+        f"Esta rendición comparte una orden médica con {request} de la rendición "
+        f"{earlier.rendicion_id} en {portal}, y no se pudo descartar que sea el mismo cobro: "
+        f"{earlier.order_doubt}. No se envió. Revisa las boletas y corrige sus datos en borrador; "
+        f"si de verdad son cobros distintos, {resend_hint(rendicion_id)}."
+    )
+
+
 def refuse_if_already_sent(
     ledger: SubmissionLedger,
     portal: str,
@@ -108,6 +119,8 @@ def refuse_if_already_sent(
         )
         if earlier.request_id and earlier.rendicion_id == rendicion.id:
             raise unrejected_request_error(portal.capitalize(), earlier.request_id, rendicion.id)
+        if earlier.order_doubt:
+            raise shared_order_error(portal.capitalize(), earlier, rendicion.id)
         raise shared_documents_error(portal.capitalize(), earlier, rendicion.id)
 
 

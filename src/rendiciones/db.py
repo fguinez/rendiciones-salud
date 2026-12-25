@@ -25,6 +25,7 @@ from rendiciones.domain import (
     TipoPrestacion,
     check_transition,
 )
+from rendiciones.sharing import claim_doubt, order_fields_problem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rendiciones (
@@ -106,6 +107,11 @@ CREATE TABLE IF NOT EXISTS submitted_documents (
     PRIMARY KEY (rendicion_id, portal, request_id, sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_submitted_documents_sha ON submitted_documents(sha256);
+CREATE TABLE IF NOT EXISTS shared_documents (  -- every rendición using a shared orden médica
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    rendicion_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
+    PRIMARY KEY (document_id, rendicion_id)
+);
 CREATE TABLE IF NOT EXISTS bank_payments (
     rendicion_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
     account TEXT NOT NULL,
@@ -149,6 +155,13 @@ WHERE r.request_id IS NOT NULL AND NOT EXISTS (
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.
 _ADDED_COLUMNS = (("documents", "edited_fields_json", "TEXT NOT NULL DEFAULT '[]'"),)
 
+# ``documents.rendicion_id`` is one of the rendiciones of a shared document; the rest are here.
+_DOCUMENT_COLUMNS = """documents.*, (SELECT json_group_array(rendicion_id) FROM (
+    SELECT rendicion_id FROM shared_documents WHERE document_id = documents.id ORDER BY 1
+)) AS used_in"""
+_USES = """(SELECT id AS document_id, rendicion_id FROM documents WHERE rendicion_id IS NOT NULL
+    UNION SELECT document_id, rendicion_id FROM shared_documents)"""
+
 _REQUEST_COLUMNS = {"colmena": "colmena_request_id", "chubb": "chubb_request_id"}
 _EDITABLE_FIELDS = ("tipo_prestacion", "fecha_atencion", "monto")
 _RESULT_FIELDS = frozenset(
@@ -188,6 +201,7 @@ class EarlierRequest:
     rendicion_id: int
     request_id: str  # "" while an interrupted submission is unconfirmed
     rendicion_exists: bool = True
+    order_doubt: str = ""  # only a shared orden médica links them, but the boletas may match
 
 
 class NotFoundError(LookupError):
@@ -243,7 +257,10 @@ class Repository:
     def find_document_by_sha(self, sha256: str) -> DocumentView | None:
         """Return the document with this digest, if already stored."""
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE sha256 = ?",  # noqa: S608
+                (sha256,),
+            ).fetchone()
         return self._doc(row) if row else None
 
     def add_document(
@@ -298,7 +315,10 @@ class Repository:
     def get_document(self, doc_id: int) -> DocumentView:
         """Return one document or raise NotFoundError."""
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id = ?",  # noqa: S608
+                (doc_id,),
+            ).fetchone()
         if row is None:
             raise NotFoundError(f"documento {doc_id}")
         return self._doc(row)
@@ -321,17 +341,60 @@ class Repository:
         marks = ",".join("?" for _ in rendicion_ids)
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM documents WHERE rendicion_id IN ({marks}) ORDER BY id",  # noqa: S608
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents "  # noqa: S608
+                f"WHERE rendicion_id IN ({marks}) ORDER BY id",
                 tuple(rendicion_ids),
             ).fetchall()
         return [self._doc(r) for r in rows]
 
     def set_document_rendicion(self, doc_id: int, rendicion_id: int | None) -> None:
-        """Assign a document to a rendición (or detach it)."""
+        """Assign a document to a rendición (or detach it), and to no other."""
         with self.connect() as conn:
             conn.execute(
                 "UPDATE documents SET rendicion_id = ? WHERE id = ?", (rendicion_id, doc_id)
             )
+            conn.execute(
+                "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id IS NOT ?",
+                (doc_id, rendicion_id),
+            )
+
+    def share_document(self, doc_id: int, rendicion_ids: Sequence[int]) -> None:
+        """Let more rendiciones use a document, besides the one it is in."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            if row is None or row["rendicion_id"] is None:
+                raise NotFoundError(f"documento {doc_id}")
+            for rendicion_id in rendicion_ids:
+                self._require(conn, rendicion_id)
+                self._event(
+                    conn, rendicion_id, "orden_compartida", None, None, {"document_id": doc_id}
+                )
+            conn.executemany(
+                "INSERT OR IGNORE INTO shared_documents VALUES (?, ?)",
+                [(doc_id, rid) for rid in (row["rendicion_id"], *rendicion_ids)],
+            )
+
+    def unshare_document(self, doc_id: int, rendicion_id: int) -> None:
+        """Stop using a shared document in one rendición; the others keep it."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._hand_over(conn, rendicion_id, doc_id)
+            conn.execute(
+                "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id = ?",
+                (doc_id, rendicion_id),
+            )
+
+    @staticmethod
+    def _hand_over(conn: sqlite3.Connection, rendicion_id: int, doc_id: int | None = None) -> None:
+        """Place the shared documents of a rendición (or just one) in another that uses them."""
+        conn.execute(
+            "UPDATE documents SET rendicion_id = (SELECT MIN(rendicion_id) FROM shared_documents "
+            "WHERE document_id = documents.id AND rendicion_id != ?) "
+            "WHERE rendicion_id = ? AND (? IS NULL OR id = ?) AND id IN "
+            "(SELECT document_id FROM shared_documents WHERE rendicion_id != ?)",
+            (rendicion_id, rendicion_id, doc_id, doc_id, rendicion_id),
+        )
 
     def update_document_fields(self, doc_id: int, edit: DocumentEdit) -> None:
         """Overwrite extraction fields with user values and mark them as edited."""
@@ -409,7 +472,9 @@ class Repository:
             if row is None:
                 raise NotFoundError(f"rendición {rendicion_id}")
             docs = conn.execute(
-                "SELECT * FROM documents WHERE rendicion_id = ? ORDER BY id", (rendicion_id,)
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id IN "  # noqa: S608
+                f"(SELECT document_id FROM {_USES} WHERE rendicion_id = ?) ORDER BY id",
+                (rendicion_id,),
             ).fetchall()
             payments = conn.execute(
                 "SELECT * FROM bank_payments WHERE rendicion_id = ?", (rendicion_id,)
@@ -428,12 +493,13 @@ class Repository:
                     "SELECT * FROM rendiciones WHERE status = ? ORDER BY id", (status.value,)
                 ).fetchall()
             docs = conn.execute(
-                "SELECT * FROM documents WHERE rendicion_id IS NOT NULL ORDER BY id"
+                f"SELECT {_DOCUMENT_COLUMNS}, uses.rendicion_id AS user_id FROM documents "  # noqa: S608
+                f"JOIN {_USES} uses ON uses.document_id = documents.id ORDER BY documents.id"
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
         by_rid: dict[int, list[DocumentView]] = {}
         for d in docs:
-            by_rid.setdefault(int(d["rendicion_id"]), []).append(self._doc(d))
+            by_rid.setdefault(int(d["user_id"]), []).append(self._doc(d))
         paid: dict[int, dict[str, BankPaymentView]] = {}
         for p in payments:
             paid.setdefault(int(p["rendicion_id"]), {})[p["account"]] = self._payment(p)
@@ -556,9 +622,13 @@ class Repository:
             self._event(conn, rendicion_id, kind, None, None, detail)
 
     def delete_rendicion(self, rendicion_id: int) -> list[DocumentView]:
-        """Delete a rendición and its documents; return the removed documents."""
+        """Delete a rendición and its documents; return the removed documents.
+
+        A shared document stays with the other rendiciones that use it.
+        """
         with self.connect() as conn:
             self._require(conn, rendicion_id)
+            self._hand_over(conn, rendicion_id)
             docs = [
                 self._doc(r)
                 for r in conn.execute(
@@ -656,7 +726,11 @@ class Repository:
         return cur.rowcount > 0 or pending.rowcount > 0
 
     def earlier_requests(self, portal: str, rendicion: RendicionView) -> list[EarlierRequest]:
-        """Requests of the rendición or with any of its documents, its own latest first."""
+        """Requests of the rendición or with any of its documents, its own latest first.
+
+        One that only shares a confirmed orden médica is left out when its boletas are clearly
+        others; if they may be the same, it carries the reason in ``order_doubt``.
+        """
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT s.rendicion_id, s.request_id, r.id IS NOT NULL AS alive "
@@ -672,16 +746,60 @@ class Repository:
                     rendicion.id,
                 ),
             ).fetchall()
+            doubts = [
+                self._order_doubt(conn, portal, rendicion, r["rendicion_id"], r["request_id"])
+                for r in rows
+            ]
         own_id = getattr(rendicion, _REQUEST_COLUMNS[portal])
         found = [EarlierRequest(rendicion.id, own_id)] if own_id else []
         found += [
-            EarlierRequest(int(r["rendicion_id"]), str(r["request_id"]), bool(r["alive"]))
-            for r in rows
+            EarlierRequest(
+                int(r["rendicion_id"]), str(r["request_id"]), bool(r["alive"]), doubt or ""
+            )
+            for r, doubt in zip(rows, doubts, strict=True)
+            if doubt != ""
         ]
         unique: dict[str | int, EarlierRequest] = {}
         for earlier in found:
             unique.setdefault(earlier.request_id or earlier.rendicion_id, earlier)
         return list(unique.values())
+
+    def _order_doubt(
+        self,
+        conn: sqlite3.Connection,
+        portal: str,
+        rendicion: RendicionView,
+        other_id: int,
+        request_id: str,
+    ) -> str | None:
+        """Doubt left ("" for none) if only shared orders tie a request to ``rendicion``.
+
+        None when anything else does. Orders are read again, not taken from the view.
+        """
+        if other_id == rendicion.id:
+            return None
+        sent = {
+            str(r["sent_sha"]): self._doc(r) if r["id"] is not None else None
+            for r in conn.execute(
+                f"SELECT s.sha256 AS sent_sha, {_DOCUMENT_COLUMNS} "  # noqa: S608
+                "FROM submitted_documents s LEFT JOIN documents ON documents.sha256 = s.sha256 "
+                "WHERE s.portal = ? AND s.rendicion_id = ? AND s.request_id = ?",
+                (portal, other_id, request_id),
+            )
+        }
+        orders = {
+            sha
+            for sha, doc in sent.items()
+            if doc is not None and rendicion.id in doc.used_in and order_fields_problem(doc) is None
+        }
+        if {d.sha256 for d in rendicion.documents} & (sent.keys() - orders):
+            return None
+        rest = [doc for sha, doc in sent.items() if sha not in orders]
+        return claim_doubt(
+            [d for d in rendicion.documents if d.sha256 not in orders],
+            [doc for doc in rest if doc is not None],
+            sent_complete=None not in rest,
+        )
 
     def known_request_ids(self, portal: str) -> set[str]:
         """Request ids already linked to some rendición on ``portal``."""
@@ -780,8 +898,8 @@ class Repository:
             (request_id, rendicion_id, portal),
         )
         conn.execute(
-            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
-            "WHERE rendicion_id = ? AND NOT EXISTS "
+            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "  # noqa: S608
+            f"WHERE id IN (SELECT document_id FROM {_USES} WHERE rendicion_id = ?) AND NOT EXISTS "
             "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ?)",
             (rendicion_id, portal, request_id, rendicion_id, portal, request_id),
         )
@@ -793,6 +911,7 @@ class Repository:
         """Give a N° registered by hand to the interrupted send of a deleted rendición.
 
         A marker means the client has just sent a new request, which confirms nothing about it.
+        Neither does an orden médica that was shared: the send was of another boleta.
         """
         conn.execute(
             "UPDATE OR REPLACE submitted_documents SET request_id = ? "
@@ -800,7 +919,8 @@ class Repository:
             "AND rendicion_id NOT IN (SELECT id FROM rendiciones) "
             "AND rendicion_id IN (SELECT s.rendicion_id FROM submitted_documents s "
             "JOIN documents d ON d.sha256 = s.sha256 "
-            "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '') "
+            "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '' "
+            "AND d.id NOT IN (SELECT document_id FROM shared_documents)) "
             "AND NOT EXISTS (SELECT 1 FROM submission_markers "
             "WHERE rendicion_id = ? AND portal = ?)",
             (request_id, portal, rendicion_id, portal, rendicion_id, portal),
@@ -873,6 +993,7 @@ class Repository:
             role=DocRole(row["role"]),
             extraction=extraction,
             created_at=datetime.fromisoformat(row["created_at"]),
+            used_in=tuple(json.loads(row["used_in"])) if "used_in" in row.keys() else (),  # noqa: SIM118
             edited_fields=frozenset(json.loads(row["edited_fields_json"])),
         )
 

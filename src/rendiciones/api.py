@@ -52,7 +52,7 @@ from rendiciones.runner import (
     clients_factory,
 )
 from rendiciones.rut import normalize as normalize_rut
-from rendiciones.services import NotEditableError, RendicionService
+from rendiciones.services import NotEditableError, RendicionService, SharedDocumentError
 from rendiciones.storage import UploadError
 from rendiciones.workflow import (
     ACCOUNTS,
@@ -96,6 +96,13 @@ class MoveRequest(BaseModel):
     """Target rendición for a document (null = new rendición)."""
 
     rendicion_id: int | None = None
+
+
+class ShareOrderPayload(BaseModel):
+    """More rendiciones for an orden médica, and the digest of the file the user confirmed."""
+
+    rendicion_ids: list[int] = Field(min_length=1, max_length=100)
+    confirmed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class RestoreGroupingPayload(BaseModel):
@@ -210,6 +217,7 @@ def document_json(doc: DocumentView) -> dict[str, Any]:
         "size": doc.size,
         "sha256": doc.sha256,
         "role": doc.role.value,
+        "used_in": list(doc.used_in) if doc.is_shared else [],
         "created_at": doc.created_at.isoformat(),
         **extraction_to_dict(doc.extraction),
         "edited_fields": sorted(doc.edited_fields),
@@ -340,6 +348,10 @@ def create_app(
 
     @app.exception_handler(NotEditableError)
     async def _not_editable(_: Request, exc: NotEditableError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(SharedDocumentError)
+    async def _shared(_: Request, exc: SharedDocumentError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(IncompleteRendicionError)
@@ -502,6 +514,18 @@ def create_app(
     def move(doc_id: int, body: MoveRequest) -> dict[str, Any]:
         """Move a document to another rendición or to a new one."""
         return view(service.move_document(doc_id, body.rendicion_id))
+
+    @app.post("/api/documents/{doc_id}/uses")
+    def share_order(doc_id: int, payload: ShareOrderPayload) -> dict[str, Any]:
+        """Use an orden médica in more rendiciones; refused if it may be a boleta."""
+        doc = service.share_order(doc_id, payload.rendicion_ids, payload.confirmed_sha256)
+        return document_json(doc)
+
+    @app.delete("/api/documents/{doc_id}/uses/{rendicion_id}")
+    def unshare_order(doc_id: int, rendicion_id: int) -> dict[str, Any]:
+        """Take a shared orden médica out of one rendición; the others keep it."""
+        service.unshare_order(doc_id, rendicion_id)
+        return {"removed_from": rendicion_id}
 
     @app.delete("/api/documents/{doc_id}")
     def delete_document(doc_id: int) -> dict[str, Any]:

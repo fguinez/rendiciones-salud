@@ -174,7 +174,13 @@ class DocumentView:
     role: DocRole
     extraction: Extraction
     created_at: datetime
+    used_in: tuple[int, ...] = ()  # rendiciones the user confirmed for a shared orden médica
     edited_fields: frozenset[str] = frozenset()
+
+    @property
+    def is_shared(self) -> bool:
+        """Whether several rendiciones use this document."""
+        return len(self.used_in) > 1
 
 
 @dataclass(frozen=True)
