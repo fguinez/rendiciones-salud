@@ -159,3 +159,22 @@ def test_flujo_keeps_focus_on_the_moved_account(flujo: Page) -> None:
         steps.append(flujo.evaluate(FOCUSED))
 
     assert steps == [["chubb", "Agregar al final"], ["chubb", "←"], ["chubb", "←"], ["chubb", "→"]]
+
+
+@pytest.mark.browser
+def test_flujo_buttons_name_their_account(flujo: Page) -> None:
+    """Each button's accessible name keeps its visible text and says which account it acts on."""
+    names = flujo.eval_on_selector_all(
+        ".wf-node button", "(all) => all.map((b) => b.getAttribute('aria-label'))"
+    )
+
+    assert names == [
+        "Mover Colmena antes",
+        "Mover Colmena después",
+        "Quitar Colmena",
+        "Mover Chubb antes",
+        "Mover Chubb después",
+        "Quitar Chubb",
+        "Agregar al final Abono Colmena",
+        "Agregar al final Abono Chubb",
+    ]
