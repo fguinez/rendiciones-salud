@@ -5,6 +5,7 @@ import { confirmDialog, toast } from "./feedback.js";
 import { refresh, state, subscribe } from "./rendiciones/store.js";
 
 const REPORT_LABELS = [
+  ["unconfirmed", "sin enviar por monto sin confirmar"],
   ["colmena_submitted", "enviada(s) a Colmena"], ["colmena_approved", "aprobada(s) por Colmena"],
   ["colmena_rejected", "rechazada(s) por Colmena"], ["chubb_submitted", "enviada(s) a Chubb"],
   ["chubb_approved", "aprobada(s) por Chubb"], ["chubb_rejected", "rechazada(s) por Chubb"],
@@ -47,11 +48,12 @@ export function renderRoute() {
 
 function queueCounts() {
   const counts = {};
-  for (const key of shared.workflow.stages.flat()) counts[key] = { por_enviar: 0, en_revision: 0 };
+  for (const key of shared.workflow.stages.flat()) counts[key] = { por_enviar: 0, por_confirmar: 0, en_revision: 0 };
   for (const r of state.items) {
     for (const n of r.progress || []) {
-      if (!counts[n.account]) counts[n.account] = { por_enviar: 0, en_revision: 0 };
-      if (n.state in counts[n.account]) counts[n.account][n.state] += 1;
+      if (!counts[n.account]) counts[n.account] = { por_enviar: 0, por_confirmar: 0, en_revision: 0 };
+      const key = n.state === "por_enviar" && r.monto_por_confirmar ? "por_confirmar" : n.state;
+      if (key in counts[n.account]) counts[n.account][key] += 1;
     }
   }
   return counts;
@@ -61,12 +63,13 @@ function renderQueue() {
   const counts = queueCounts();
   const flow = shared.workflow.stages.flat();
   const items = Object.entries(counts)
-    .filter(([key, c]) => flow.includes(key) || c.por_enviar || c.en_revision)
+    .filter(([key, c]) => flow.includes(key) || c.por_enviar || c.por_confirmar || c.en_revision)
     .map(([key, c]) => el("div", { class: "queue-item" },
       el("strong", {}, accountLabel(key)),
       ...(key.startsWith("abono_")
         ? [el("span", { class: c.en_revision ? "" : "muted" }, `${c.en_revision} esperando abono`)]
         : [el("span", { class: c.por_enviar ? "queue-hot" : "muted" }, `${c.por_enviar} por enviar`),
+          c.por_confirmar ? el("span", { class: "queue-hot" }, `${c.por_confirmar} con monto por confirmar`) : "",
           el("span", { class: "muted" }, `${c.en_revision} en revisión`)])));
   $("#pipeline-queue").replaceChildren(...items);
 }
@@ -106,6 +109,12 @@ function renderPipeline(data) {
     } else {
       status.textContent = `${what} (${when}): ${describeReport(job.report || {})}.`;
     }
+    const unconfirmed = (job.report && job.report.unconfirmed) || [];
+    if (unconfirmed.length) {
+      warning.append("Sin enviar porque falta confirmar el monto: ",
+        ...unconfirmed.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
+        ". Ábrela y confírmalo: sale en la próxima pasada. ");
+    }
     const bankErrors = (job.report && job.report.bank_errors) || [];
     if (bankErrors.length) {
       warning.append(`No se pudo verificar en el banco: ${bankErrors.join("; ")}. `,
@@ -144,15 +153,16 @@ export async function loadPipeline() {
 /** What a real pass would send: rendiciones with an account waiting to receive them. */
 function submitSummary() {
   const counts = queueCounts();
-  const pending = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
+  const waiting = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
+  const pending = waiting.filter((r) => !r.monto_por_confirmar);
   const total = pending.reduce((acc, r) => acc + (r.monto || 0), 0);
-  const doubtful = pending.filter((r) => r.monto_por_confirmar).map((r) => `#${r.id}`);
+  const doubtful = waiting.filter((r) => r.monto_por_confirmar).map((r) => `#${r.id}`);
   const lines = shared.workflow.stages.flat()
     .map((key) => el("li", {}, el("strong", {}, accountLabel(key)), `: ${counts[key]?.por_enviar || 0} por enviar`));
   return el("div", {},
     el("p", { class: "dialog-lead" },
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
-    doubtful.length ? el("p", {}, `Sin confirmar, el monto puede sumar más de una boleta: ${doubtful.join(", ")}.`) : null,
+    doubtful.length ? el("p", {}, `Sin enviar hasta que confirmes su monto: ${doubtful.join(", ")}.`) : null,
     el("ul", { class: "dialog-list" }, lines),
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));
 }

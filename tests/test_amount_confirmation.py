@@ -11,7 +11,9 @@ from fastapi.testclient import TestClient
 from pytest_mock import MockerFixture
 
 from conftest import render_pdf
+from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
 from rendiciones.domain import DocRole, DocumentEdit, Status, TipoPrestacion
+from rendiciones.pipeline import Pipeline
 from rendiciones.services import (
     AmountNotConfirmedError,
     NotEditableError,
@@ -326,6 +328,40 @@ def test_change_during_the_check_cannot_leave_lista(
     service.set_status(rid, Status.LISTA)
 
     assert locked == [True]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pass_never_sends_an_unconfirmed_sum(
+    service: RendicionService,
+    doubtful: int,
+    lista_rendicion: int,
+    caplog: pytest.LogCaptureFixture,
+    dry_run: bool,
+) -> None:
+    """A pass skips an unconfirmed lista, however it got there, and still handles the others."""
+    force_lista(service, doubtful)
+    colmena = FakeColmenaClient()
+    pipeline = Pipeline(service, colmena, FakeChubbClient(), dry_run=dry_run)
+
+    with caplog.at_level("INFO"):
+        report = pipeline.run_once()
+
+    handled = report.dry_run if dry_run else report.colmena_submitted
+    assert (report.unconfirmed, handled) == ([doubtful], [lista_rendicion])
+    assert service.repo.get_rendicion(doubtful).status == Status.LISTA
+    assert f"rendicion {doubtful} not sent" in caplog.text
+    assert "56000" not in caplog.text
+
+
+def test_pass_sends_it_once_confirmed(service: RendicionService, doubtful: int) -> None:
+    """Confirming the monto of a skipped lista is enough for the next pass."""
+    force_lista(service, doubtful)
+    pipeline = Pipeline(service, FakeColmenaClient(), FakeChubbClient())
+    pipeline.run_once()
+
+    service.confirm_amount(doubtful, 56000)
+
+    assert pipeline.run_once().colmena_submitted == [doubtful]
 
 
 def test_sent_rendicion_cannot_be_confirmed(

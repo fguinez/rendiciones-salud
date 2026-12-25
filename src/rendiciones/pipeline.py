@@ -32,7 +32,7 @@ from rendiciones.bank.matching import Expected, match_transfers
 from rendiciones.bank.settings import BankSettings
 from rendiciones.db import utcnow
 from rendiciones.domain import DocRole, InvalidTransitionError, RendicionView, Status
-from rendiciones.services import RendicionService
+from rendiciones.services import RendicionService, amount_needs_confirmation
 from rendiciones.workflow import (
     ABONADO,
     ACCOUNTS,
@@ -78,6 +78,7 @@ class PipelineReport:
     errors: list[int] = field(default_factory=list)
     dry_run: list[int] = field(default_factory=list)
     skipped: list[int] = field(default_factory=list)
+    unconfirmed: list[int] = field(default_factory=list)
     sessions_expired: list[str] = field(default_factory=list)
     chubb_liquidaciones: list[int] = field(default_factory=list)
     abonos_confirmed: list[int] = field(default_factory=list)
@@ -266,8 +267,12 @@ class Pipeline:
         logger.warning("rendicion %d failed in pipeline", rendicion_id)
 
     def submit_ready(self, report: PipelineReport) -> None:
-        """Submit every rendición in ``lista`` to Colmena."""
+        """Submit every rendición in ``lista`` to Colmena, unless its monto is unconfirmed."""
         for rendicion in self.repo.list_rendiciones(Status.LISTA):
+            if amount_needs_confirmation(rendicion):
+                report.unconfirmed.append(rendicion.id)
+                logger.warning("rendicion %d not sent: amount not confirmed", rendicion.id)
+                continue
             if self._skip(report, Portal.COLMENA, rendicion.id):
                 continue
             try:
