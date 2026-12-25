@@ -473,6 +473,7 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .callout.deadline.vencido { background: var(--bad-soft); border-color: var(--bad); }
 .callout.deadline p { margin: 0; }
 .callout.deadline .callout-title { display: flex; gap: 6px; align-items: center; }
+.callout.deadline .button { justify-self: start; }
 .callout.deadline .small-print { color: var(--text-2); }
 .callout ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .callout li { display: flex; gap: 6px; align-items: flex-start; }

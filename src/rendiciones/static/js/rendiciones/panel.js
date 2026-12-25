@@ -7,7 +7,7 @@ import {
 import { renderFlow, eventExtra } from "../flow.js";
 import { busy, openMenu, toast } from "../feedback.js";
 import {
-  confirmAmount, deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
+  confirmAmount, confirmDate, deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
 import { DEADLINE_ICON, statusBadge } from "./list.js";
@@ -142,17 +142,19 @@ function deadlineBox(r) {
   if (d.last_day) lines.push(`Fecha de atención: ${fmtDate(r.fecha_atencion)}. Último día: ${fmtDate(d.last_day)}.`);
   else if (r.fecha_atencion) lines.push(`Fecha de atención: ${fmtDate(r.fecha_atencion)}. Compárala con la boleta.`);
   if (d.date_doubt) lines.push(el("strong", {}, `Fecha dudosa: ${d.date_doubt}. Compárala con la boleta, porque el plazo depende de ella.`));
-  if (d.colmena_before) {
-    const wait = `Colmena suele aprobar en ${plural(d.colmena_wait_days, "día", "días")} o menos`;
+  if (d.colmena_by) {
+    const wait = d.colmena_wait_days ? `Colmena suele aprobar en ${plural(d.colmena_wait_days, "día", "días")} o menos` : "Colmena suele aprobar el mismo día";
     lines.push(d.colmena_late ? `${wait}: envíala cuanto antes, puede no alcanzar.`
-      : `${wait}: envíala a Colmena antes del ${fmtDate(d.colmena_before)}.`);
+      : `${wait}: envíala a Colmena a más tardar el ${fmtDate(d.colmena_by)}.`);
   }
   if (d.state === "vencido") lines.push(`La app ya no la enviará a Chubb.${isEditable(r) ? " Si la fecha está mal leída, corrígela." : ""}`);
+  if (d.already_at_chubb) lines.push("Ya tiene una solicitud en Chubb que no fue rechazada: revísala en el portal antes de enviarla otra vez.");
   lines.push(el("span", { class: "muted small-print" },
     `La app solo envía a Chubb atenciones de hasta ${d.max_age_days} días. Es una regla de la app: confirma con Chubb el plazo de tu seguro.`));
   return el("div", { class: `callout deadline ${d.state}`, role: "group", "aria-labelledby": "deadline-title" },
     el("p", { class: "callout-title", id: "deadline-title" }, icon(DEADLINE_ICON[d.state]), d.label),
-    lines.map((line) => el("p", {}, line)));
+    lines.map((line) => el("p", {}, line)),
+    d.date_doubt ? actionButton(`El ${fmtDate(r.fecha_atencion)} es correcto`, "check", () => confirmDate(r)) : null);
 }
 
 function statusActions(r) {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -17,6 +17,7 @@ from rendiciones.automation.base import PortalError
 from rendiciones.automation.browser.mappings import check_chubb_date
 from rendiciones.cli import main
 from rendiciones.config import Settings
+from rendiciones.db import Repository
 from rendiciones.deadlines import DeadlineState, chubb_deadline, date_doubt, usual_colmena_wait
 from rendiciones.domain import DocRole, DocType, RendicionView, Status
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
@@ -140,21 +141,30 @@ def test_shown_only_before_chubb(
 
 
 @pytest.mark.parametrize(
-    ("outcome", "shown"), [(None, False), ("approved", False), ("rejected", True)]
+    ("outcome", "resolved_after", "already"),
+    [
+        (None, 1, True),
+        ("approved", 1, True),
+        ("rejected", 1, False),
+        ("rejected", -1, True),
+    ],
 )
 def test_back_to_borrador_after_chubb(
-    view: RendicionView, outcome: str | None, shown: bool
+    view: RendicionView, outcome: str | None, resolved_after: int, already: bool
 ) -> None:
-    """A request Chubb still has keeps the countdown hidden; a rejected one brings it back."""
+    """The countdown is back, as it would be sent again, and tells of a request not rejected."""
     rendicion = replace(
         _aged(view, 5),
         status=Status.BORRADOR,
         chubb_submitted_at=SENT,
-        chubb_resolved_at=SENT + timedelta(days=1) if outcome else None,
+        chubb_resolved_at=SENT + timedelta(days=resolved_after) if outcome else None,
         chubb_result={"outcome": outcome} if outcome else None,
     )
 
-    assert (chubb_deadline(rendicion, DEFAULT_WORKFLOW, TODAY) is not None) == shown
+    deadline = chubb_deadline(rendicion, DEFAULT_WORKFLOW, TODAY)
+
+    assert deadline is not None
+    assert deadline.already_at_chubb == already
 
 
 def test_hidden_without_chubb_in_the_flow(view: RendicionView) -> None:
@@ -168,7 +178,7 @@ def test_hidden_without_chubb_in_the_flow(view: RendicionView) -> None:
         ({}, None, None),
         ({"confidence": 0.5}, None, "se leyó con dudas"),
         ({"confidence": 0.5}, date(2020, 1, 1), None),
-        ({}, date(2030, 1, 1), "hay un documento con una fecha anterior"),
+        ({}, date(2030, 1, 1), "hay una boleta con una fecha anterior"),
         ({"doc_type": DocType.INFORME_EXAMEN}, None, "no viene de una boleta"),
     ],
 )
@@ -196,6 +206,20 @@ def test_boleta_without_a_date_is_a_doubt(view: RendicionView) -> None:
     doubt = date_doubt(replace(view, documents=(*view.documents, undated)))
 
     assert doubt == "hay una boleta sin fecha"
+
+
+def test_another_boleta_read_badly_is_a_doubt(view: RendicionView) -> None:
+    """A boleta read with doubts may really be older than the one that counts."""
+    boleta = next(d for d in view.documents if d.extraction.doc_type.is_payment)
+    fecha = boleta.extraction.fecha
+    assert fecha is not None
+    later = replace(boleta.extraction, fecha=fecha + timedelta(days=5), confidence=0.45)
+
+    doubt = date_doubt(
+        replace(view, documents=(*view.documents, replace(boleta, id=99, extraction=later)))
+    )
+
+    assert doubt == "hay otra boleta leída con dudas"
 
 
 def test_correcting_the_date_clears_the_doubt(view: RendicionView) -> None:
@@ -240,8 +264,10 @@ def test_today_is_the_local_day(monkeypatch: pytest.MonkeyPatch) -> None:
     ("age", "status", "state", "before", "late"),
     [
         (20, Status.LISTA, DeadlineState.VIGENTE, 30, False),
+        (46, Status.LISTA, DeadlineState.VIGENTE, 4, False),
         (47, Status.LISTA, DeadlineState.URGENTE, 3, False),
-        (50, Status.LISTA, DeadlineState.URGENTE, 0, True),
+        (50, Status.LISTA, DeadlineState.URGENTE, 0, False),
+        (51, Status.LISTA, DeadlineState.URGENTE, -1, True),
         (47, Status.COLMENA_ENVIADA, DeadlineState.VIGENTE, None, False),
         (61, Status.LISTA, DeadlineState.VENCIDO, None, False),
     ],
@@ -262,13 +288,14 @@ def test_suggested_date_for_colmena(
     assert deadline is not None
     assert (deadline.state, deadline.colmena_late) == (state, late)
     expected = TODAY + timedelta(days=before) if before is not None else None
-    assert deadline.colmena_before == expected
+    assert deadline.colmena_by == expected
+    assert deadline.colmena_wait_days == (10 if before is not None else None)
 
 
 def test_only_current_approvals_count_as_history(
     service: RendicionService, lista_rendicion: int
 ) -> None:
-    """A rejection, and an approval of an earlier request, are not part of the usual wait."""
+    """Neither a rejection nor the approval of an earlier request is part of the usual wait."""
     record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
     assert service.repo.colmena_waits() == []
     record_result(service, lista_rendicion, Portal.COLMENA, Outcome.REJECTED)
@@ -280,6 +307,36 @@ def test_only_current_approvals_count_as_history(
     record_result(service, lista_rendicion, Portal.COLMENA, Outcome.APPROVED, 20000)
 
     assert len(service.repo.colmena_waits()) == 1
+    with service.repo.connect() as conn:
+        conn.execute("UPDATE rendiciones SET colmena_submitted_at = '2999-01-01T00:00:00+00:00'")
+    assert service.repo.colmena_waits() == []
+
+
+def _approvals(repo: Repository, days: Sequence[int]) -> None:
+    """One approved Colmena request per wait in ``days``, each resolved after the previous one."""
+    for index, wait in enumerate(days):
+        rid = repo.create_rendicion(confidence=1.0, reason="prueba")
+        resolved = SENT + timedelta(hours=index)
+        with repo.connect() as conn:
+            conn.execute(
+                "UPDATE rendiciones SET status = 'chubb_aprobada', colmena_submitted_at = ?, "
+                "colmena_resolved_at = ?, colmena_result_json = ? WHERE id = ?",
+                (
+                    (resolved - timedelta(days=wait)).isoformat(),
+                    resolved.isoformat(),
+                    '{"outcome": "approved"}',
+                    rid,
+                ),
+            )
+
+
+def test_history_keeps_the_latest_approvals(service: RendicionService) -> None:
+    """Only the newest requests count, so an old slow period is forgotten."""
+    _approvals(service.repo, [40, 3, 4])
+
+    waits = service.repo.colmena_waits(limit=2)
+
+    assert [(resolved - submitted).days for submitted, resolved in waits] == [4, 3]
 
 
 def test_api_exposes_the_deadline(
@@ -296,6 +353,86 @@ def test_api_exposes_the_deadline(
     assert edited["chubb_deadline"]["last_day"] == "2026-12-19"
     client.put("/api/workflow", json={"stages": [["colmena"]]})
     assert client.get("/api/rendiciones").json()[0]["chubb_deadline"] is None
+
+
+def test_confirming_a_doubtful_date(
+    client: TestClient, pdf_of: Callable[[str], bytes], service: RendicionService
+) -> None:
+    """Confirming the date on screen clears the doubt until the date or the documents change."""
+    pdf = pdf_of("boleta_laboratorio")
+    client.post("/api/uploads", files=[("files", ("b.pdf", pdf, "application/pdf"))])
+    with service.repo.connect() as conn:
+        conn.execute("UPDATE documents SET confidence = 0.5")
+    before = client.get("/api/rendiciones/1").json()
+    url = "/api/rendiciones/1/confirm-date"
+
+    stale = client.post(url, json={"fecha_atencion": "2020-01-01"})
+    confirmed = client.post(url, json={"fecha_atencion": before["fecha_atencion"]}).json()
+
+    assert before["chubb_deadline"]["date_doubt"] == "se leyó con dudas"
+    assert stale.status_code == 409
+    assert confirmed["chubb_deadline"]["date_doubt"] is None
+    assert client.get("/api/rendiciones").json()[0]["chubb_deadline"]["date_doubt"] is None
+    assert {k: v for k, v in confirmed.items() if k != "chubb_deadline"} == {
+        k: v for k, v in before.items() if k != "chubb_deadline"
+    }
+    view = service.repo.get_rendicion(1)
+    other = replace(view.documents[0], id=99)
+    assert date_doubt(replace(view, documents=(*view.documents, other))) is not None
+    fecha = date.fromisoformat(before["fecha_atencion"])
+    later = {"fecha": (fecha + timedelta(days=1)).isoformat()}
+    client.patch("/api/documents/1", json=later)
+    assert service.repo.get_rendicion(1).date_review is None
+
+
+def test_api_uses_the_usual_wait(
+    client: TestClient,
+    pdf_of: Callable[[str], bytes],
+    service: RendicionService,
+    mocker: MockerFixture,
+) -> None:
+    """With enough approvals the API suggests when to send it to Colmena."""
+    _approvals(service.repo, [10] * 5)
+    pdf = pdf_of("boleta_laboratorio")
+    client.post("/api/uploads", files=[("files", ("b.pdf", pdf, "application/pdf"))])
+    mocker.patch("rendiciones.deadlines.local_today", return_value=TODAY)
+
+    url = "/api/rendiciones/6"
+    deadline = client.patch(url, json={"fecha_atencion": "2026-12-01"}).json()["chubb_deadline"]
+
+    assert (deadline["colmena_wait_days"], deadline["colmena_by"]) == (10, "2027-01-20")
+    listed = client.get("/api/rendiciones").json()[0]["chubb_deadline"]
+    assert listed["colmena_by"] == "2027-01-20"
+
+
+def test_cli_status_says_what_to_check(
+    service: RendicionService,
+    settings: Settings,
+    pdf_of: Callable[[str], bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`status` prints the doubt on a date and when to send it to Colmena."""
+    _approvals(service.repo, [10] * 5)
+    for index, fecha in enumerate(("2026-10-20", "2026-12-01"), start=1):
+        service.ingest(io.BytesIO(pdf_of("boleta_laboratorio") + b"\n" * index), "b.pdf", None, "b")
+        rid = service.repo.create_rendicion(confidence=1.0, reason="prueba")
+        service.repo.set_document_rendicion(index, rid)
+        service.edit(rid, fecha_atencion=date.fromisoformat(fecha))
+    with service.repo.connect() as conn:
+        conn.execute("UPDATE documents SET fecha = '2026-12-01', confidence = 0.5")
+        conn.execute("UPDATE rendiciones SET chubb_submitted_at = '2026-11-02' WHERE id = 7")
+    monkeypatch.setenv("RENDICIONES_DATA_DIR", str(settings.data_dir))
+    mocker.patch("rendiciones.deadlines.local_today", return_value=TODAY)
+
+    main(["status"])
+
+    late, doubtful = [x for x in capsys.readouterr().out.splitlines() if x.startswith("#")]
+    assert late.endswith("con lo que suele demorar Colmena, puede no alcanzar")
+    assert "fecha dudosa: se leyó con dudas" in doubtful
+    assert "enviar a Colmena a más tardar el 2027-01-20" in doubtful
+    assert doubtful.endswith("ya tiene una solicitud en Chubb")
 
 
 def test_cli_status_lists_the_deadlines(

@@ -26,7 +26,8 @@ function deadlineLine(r) {
   const d = r.chubb_deadline;
   if (!d) return null;
   const date = r.fecha_atencion ? ` · atención ${fmtDate(r.fecha_atencion)}${d.date_doubt ? " (fecha dudosa)" : ""}` : "";
-  return el("span", { class: `c-deadline ${d.state}` }, icon(DEADLINE_ICON[d.state]), el("span", {}, d.label + date));
+  const colmena = !d.colmena_hurry ? "" : d.colmena_late ? " · envíala ya a Colmena" : ` · a Colmena a más tardar el ${fmtDate(d.colmena_by)}`;
+  return el("span", { class: `c-deadline ${d.state}` }, icon(DEADLINE_ICON[d.state]), el("span", {}, d.label + date + colmena));
 }
 
 const SORTABLE = { id: "desc", fecha: "desc", monto: "desc", estado: "asc" };

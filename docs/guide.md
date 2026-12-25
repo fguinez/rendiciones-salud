@@ -217,12 +217,17 @@ con la misma revisión que se hace antes de enviar.
 
 - Pasan a **Requiere atención** las que tienen 10 días o menos, las vencidas y las que no tienen
   fecha o la tienen en el futuro. La vista se puede ordenar por **Plazo para Chubb**.
-- Dice **fecha dudosa** si se leyó con poca confianza, si no viene de una boleta, si hay una
-  boleta sin fecha o si un documento trae una fecha anterior. Compárala con la boleta: con una
-  fecha mal leída, el plazo también está mal.
-- Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena antes del…**,
+- Dice **fecha dudosa** si alguna boleta se reconoció con poca confianza o no tiene fecha, si hay
+  otra boleta con una fecha anterior o si la fecha no viene de una boleta. Se corrige o se
+  confirma en el panel; la confirmación deja de valer si cambian la fecha o los documentos. La
+  confianza mide el documento completo, así que una fecha mal leída puede pasar sin aviso:
+  compárala siempre con la boleta.
+- Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena a más
+  tardar el…**,
   según los días en que aprobó 8 de cada 10 (de las últimas 20). La demora se cuenta hasta que
   la app vio la aprobación. Si faltan 3 días o menos para esa fecha, también requiere atención.
+- Si vuelve a **borrador** después de haberse enviado a Chubb, el plazo reaparece y avisa que ya
+  tiene una solicitud allí.
 - `rendiciones status` muestra los mismos plazos, del más próximo al más lejano.
 
 ## Automatización de portales
@@ -260,6 +265,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | PATCH/DELETE | `/api/rendiciones/{id}` | editar / eliminar (solo borrador o lista) |
 | POST | `/api/rendiciones/{id}/recompute` | descartar valores manuales y recalcular desde los documentos |
 | POST | `/api/rendiciones/{id}/confirm-amount` | `{"monto"}` confirma un monto que puede sumar más de una boleta (`monto_por_confirmar`); sin eso, pasar a `lista` responde 409 |
+| POST | `/api/rendiciones/{id}/confirm-date` | `{"fecha_atencion"}` confirma una fecha dudosa (`chubb_deadline.date_doubt`); no cambia lo que se envía |
 | PUT | `/api/rendiciones/{id}/grouping` | `{"confidence", "reason"}` (restaurar agrupación al deshacer) |
 | POST | `/api/uploads` | multipart `files[]`, `paths[]`, `batch_id`, `group` |
 | POST | `/api/batches/{batch_id}/group` | agrupar un lote subido con `group=false` |
