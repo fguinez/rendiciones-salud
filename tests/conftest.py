@@ -51,6 +51,7 @@ def order_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
     text = fixture_text("orden_medica")
     monkeypatch.setattr("rendiciones.recognition.text.tesseract_path", lambda: "/x/tesseract")
     monkeypatch.setattr("rendiciones.recognition.text.ocr_image", lambda _: text)
+    monkeypatch.setattr("rendiciones.recognition.order_check._unread_share", lambda _: 0.0)
 
 
 @pytest.fixture

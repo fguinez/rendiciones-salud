@@ -175,12 +175,13 @@ Una boleta nunca se comparte. La app relee el archivo y lo rechaza si:
 
 - no está marcado como orden médica, o al leerlo no se reconoce como tal;
 - tiene monto o folio, o menciona montos, un pago o una boleta en cualquier página;
-- no se puede leer completo: alguna página o imagen grande sin texto legible, formularios o notas
-  dentro del PDF, o más de 5 páginas;
+- no se puede leer completo: más de un 2 % de alguna página tiene algo impreso que no se logra leer,
+  el PDF trae formularios o notas, o son más de 5 páginas;
 - no está instalado Tesseract, que hace la lectura (tarda unos segundos por página).
 
-Ante la duda rechaza: una foto torcida o borrosa de una orden válida puede no pasar. En ese caso
-sube un escaneo más nítido.
+Ante la duda rechaza: una orden válida puede no pasar si la foto está torcida, borrosa o muestra la
+mesa, o si tiene una firma, un timbre o un logo grandes. Prueba con el PDF original o con un escaneo
+nítido y recortado.
 
 Al enviar, el resto de la protección sigue igual. Si otra rendición ya se envió con esa orden,
 esta sale solo cuando sus boletas son claramente otras: todas tienen folio y fecha, y no se repite
