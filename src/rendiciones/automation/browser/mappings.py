@@ -223,14 +223,22 @@ _NEVER_TO_COLMENA = frozenset(
 )
 
 
-def assign_colmena_documents(
+@dataclass(frozen=True)
+class ColmenaRouting:
+    """Where each document goes in Colmena's form, and what the form would lack."""
+
+    slots: dict[ColmenaSlot, list[DocumentView]]
+    missing: tuple[ColmenaSlot, ...]  # obligatorio blocks without a document
+    left_out: tuple[DocumentView, ...]  # órdenes or recetas beyond the only one that fits
+
+
+def route_colmena_documents(
     prestacion: ColmenaPrestacion, docs: Sequence[DocumentView]
-) -> dict[ColmenaSlot, list[DocumentView]]:
-    """Route support documents into Colmena's upload blocks and check obligatorios.
+) -> ColmenaRouting:
+    """Route support documents into Colmena's upload blocks.
 
     Boleta and orden médica blocks take one file each; extra payment documents go to the
-    multi-file "Detalle de Prestación" block. Raises ``PortalError`` if an obligatorio
-    block would stay empty.
+    multi-file "Detalle de Prestación" block.
     """
     slots: dict[ColmenaSlot, list[DocumentView]] = {s: [] for s in ColmenaSlot}
     for doc in docs:
@@ -246,14 +254,29 @@ def assign_colmena_documents(
     if len(slots[ColmenaSlot.BOLETA]) > 1:
         slots[ColmenaSlot.DETALLE].extend(slots[ColmenaSlot.BOLETA][1:])
         slots[ColmenaSlot.BOLETA] = slots[ColmenaSlot.BOLETA][:1]
+    left_out = slots[ColmenaSlot.ORDEN][1:]
     slots[ColmenaSlot.ORDEN] = slots[ColmenaSlot.ORDEN][:1]
+    missing = []
     for slot in ColmenaSlot:
         req = prestacion.requirement(slot)
         if req == Req.NO_SOLICITADO:
             slots[slot] = []
         elif req == Req.OBLIGATORIO and not slots[slot]:
-            raise PortalError(f"Falta documento obligatorio para Colmena: {SLOT_LABELS[slot]}")
-    return slots
+            missing.append(slot)
+    if prestacion.orden == Req.NO_SOLICITADO:
+        left_out = []
+    return ColmenaRouting(slots, tuple(missing), tuple(left_out))
+
+
+def assign_colmena_documents(
+    prestacion: ColmenaPrestacion, docs: Sequence[DocumentView]
+) -> dict[ColmenaSlot, list[DocumentView]]:
+    """Documents per upload block; ``PortalError`` if an obligatorio one would stay empty."""
+    routing = route_colmena_documents(prestacion, docs)
+    if routing.missing:
+        label = SLOT_LABELS[routing.missing[0]]
+        raise PortalError(f"Falta documento obligatorio para Colmena: {label}")
+    return routing.slots
 
 
 class ColmenaStatus(StrEnum):
@@ -502,6 +525,12 @@ def check_chubb_date(value: date | None, today: date) -> date:
             "Chubb ya no acepta el reembolso web"
         )
     return value
+
+
+def patient_ruts(docs: Iterable[DocumentView]) -> set[str]:
+    """Patients named in the documents, which pick the beneficiary in Chubb."""
+    found = (rut.normalize(d.extraction.patient_rut) for d in docs if d.extraction.patient_rut)
+    return {value for value in found if value is not None}
 
 
 @dataclass(frozen=True)
