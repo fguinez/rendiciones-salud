@@ -27,6 +27,12 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
 Each request is tied to the digests of the files it was sent with (`submitted_documents`, which
 outlives the rendición); a browser client refuses files whose request is not rejected.
 
+`documents.rendicion_id` holds one rendición. An orden médica the user explicitly shares has a
+`shared_documents` row per rendición that uses it. `services.share_order` demands the digest of the
+confirmed file and re-reads it (`recognition/order_check.py`: no payment, no folio, every page
+legible). A request linked only by such an order is ignored if the boletas clearly differ
+(`sharing.claim_doubt`); any doubt blocks. Never relax this on the document type alone.
+
 ## State machine
 
 `domain.py`: `Status` and `TRANSITIONS`, enforced by `check_transition`.
@@ -59,6 +65,7 @@ continúa).
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
+| `sharing.py` | When a shared orden médica does not tie two rendiciones together |
 | `rut.py` | RUT parsing, check digit, formatting |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |
