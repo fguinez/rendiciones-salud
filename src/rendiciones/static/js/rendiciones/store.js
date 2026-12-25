@@ -94,7 +94,7 @@ export function blockers(r) {
   if (r.monto_por_confirmar) out.push({ level: "amount", text: AMOUNT_WARNING });
   if (r.status === "borrador") {
     for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}` });
-    if (r.grouping_confidence < LOW_GROUPING && !r.monto_por_confirmar) {
+    if (lowGrouping(r) && !r.monto_por_confirmar) {
       out.push({ level: "warn", text: `Confianza baja de agrupación (${Math.round(r.grouping_confidence * 100)}%): ${r.grouping_reason}` });
     }
   }
@@ -115,6 +115,9 @@ function finished(r) {
   if (r.status !== "colmena_aprobada" && r.status !== "chubb_aprobada") return false;
   return !(r.progress || []).some((n) => n.in_workflow && ACTIVE_NODE.has(n.state));
 }
+
+/** Whether the grouping deserves a look; confirming the monto already settles it. */
+export const lowGrouping = (r) => r.grouping_confidence < LOW_GROUPING && !r.monto_confirmado;
 
 /** Something to review; once ``lista``, only a monto nobody confirmed. */
 export const needsAttention = (r) => (r.status === "lista" ? r.monto_por_confirmar : blockers(r).length > 0);

@@ -6,7 +6,7 @@ import { deleteRendiciones, mergeInto, moveDocs, readiness, setStatus } from "./
 import { drag } from "./dnd.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
-  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, needsAttention, providerOf, refresh, setQuery, state, subscribe,
+  AMOUNT_WARNING, blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, needsAttention, providerOf, refresh, setQuery, state, subscribe,
   supportDocs, viewByKey, visibleItems,
 } from "./store.js";
 import { chooseFiles } from "./upload.js";
@@ -71,6 +71,7 @@ function row(r) {
   // The badge already says "Error": the line gives the reason instead, when there is one.
   if (r.status === "error") {
     if (r.error_message) sub.push(el("span", { class: "issue bad reason", title: r.error_message }, icon("alert"), el("span", {}, r.error_message)));
+    if (r.monto_por_confirmar) sub.push(el("span", { class: "issue amount" }, icon("alert"), AMOUNT_WARNING));
   } else if (attention) {
     sub.push(el("span", { class: `issue ${issues[0].level}` }, icon("alert"), issues[0].text.replace(/:.*$/, ""),
       issues.length > 1 ? ` +${issues.length - 1}` : ""));

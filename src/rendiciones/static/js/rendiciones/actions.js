@@ -30,10 +30,10 @@ export async function moveDocs(docIds, target, { undo = true, message } = {}) {
   return res;
 }
 
-/** Documents and grouping of each rendición a move touches, so undo can put the grouping back. */
+/** What each rendición a move touches looked like, so undo can put its grouping and status back. */
 function snapshotGroupings(ids) {
   return [...new Set(ids)].map((id) => state.byId.get(id)).filter(Boolean).map((r) => ({
-    docIds: r.documents.map((d) => d.id), confidence: r.grouping_confidence, reason: r.grouping_reason,
+    id: r.id, status: r.status, docIds: r.documents.map((d) => d.id), confidence: r.grouping_confidence, reason: r.grouping_reason,
   }));
 }
 
@@ -50,6 +50,23 @@ async function restoreGroupings(groupings) {
   if (changed) await refresh();
 }
 
+/** Mark again as ``lista`` what the move sent back to borrador; returns the ids that could not be. */
+async function restoreReady(groupings) {
+  const left = [];
+  let changed = false;
+  for (const g of groupings) {
+    if (g.status !== "lista" || state.byId.get(g.id)?.status !== "borrador") continue;
+    try {
+      await api("POST", `/api/rendiciones/${g.id}/status`, { status: "lista" });
+      changed = true;
+    } catch {
+      left.push(`#${g.id}`);
+    }
+  }
+  if (changed) await refresh();
+  return left;
+}
+
 /** Put documents back where they were; owners that no longer exist become new rendiciones. */
 async function restoreOwners(origin, groupings = []) {
   const groups = new Map();
@@ -64,6 +81,8 @@ async function restoreOwners(origin, groupings = []) {
     await refresh(); // the next group may need to know which rendiciones survived
   }
   await restoreGroupings(groupings);
+  const left = await restoreReady(groupings);
+  if (left.length) toast(`Quedaron en borrador: ${left.join(", ")}`, "info");
   announce("Movimiento deshecho");
   toast("Listo, se deshizo el cambio", "ok");
 }
@@ -154,9 +173,17 @@ export async function setStatus(ids, status, { message } = {}) {
     action: reversible.length ? {
       label: "Deshacer",
       run: async () => {
-        for (const id of reversible) await api("POST", `/api/rendiciones/${id}/status`, { status: before.get(id) });
+        const left = [];
+        for (const id of reversible) {
+          try {
+            await api("POST", `/api/rendiciones/${id}/status`, { status: before.get(id) });
+          } catch (err) {
+            left.push(`#${id}: ${err.message}`);
+          }
+        }
         await refresh();
-        toast("Listo, se deshizo el cambio", "ok");
+        if (left.length) toast(`No se pudo deshacer ${left.join(" · ")}`, "error");
+        else toast("Listo, se deshizo el cambio", "ok");
       },
     } : null,
   });

@@ -5,7 +5,7 @@ import { openMenu } from "../feedback.js";
 import { moveDocs } from "./actions.js";
 import { drag, endDocDrag, startDocDrag } from "./dnd.js";
 import { statusBadge } from "./list.js";
-import { AMOUNT_WARNING, isEditable, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
+import { AMOUNT_WARNING, isEditable, lowGrouping, setQuery, state, subscribe } from "./store.js";
 
 const review = { docs: new Set(), selected: new Set(), unsubscribe: null, returnFocus: null };
 
@@ -108,7 +108,7 @@ function chip(r, d, extended) {
   return li;
 }
 
-const toReview = (r) => r.monto_por_confirmar || r.grouping_confidence < LOW_GROUPING;
+const toReview = (r) => r.monto_por_confirmar || lowGrouping(r);
 
 function groupCard(r, all) {
   const docs = r.documents;

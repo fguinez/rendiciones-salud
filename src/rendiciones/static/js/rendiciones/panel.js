@@ -184,7 +184,7 @@ function fieldsSection(r) {
   const original = { tipo_prestacion: valueOf(r.tipo_prestacion), fecha_atencion: valueOf(r.fecha_atencion), monto: valueOf(r.monto) };
   const save = el("button", { class: "button small", type: "submit", "data-focus-key": "r-save" }, "Guardar");
   const cancel = el("button", { class: "button ghost small", type: "button", onclick: () => discard(key) }, "Descartar");
-  const bar = el("div", { class: "form-bar" }, el("span", { class: "muted small-print" }, "Al guardar, estos valores quedan fijados y ya no se recalculan."), cancel, save);
+  const bar = el("div", { class: "form-bar" }, el("span", { class: "muted small-print" }, "Al guardar, estos valores quedan fijados y ya no se recalculan; el monto, solo si lo cambias."), cancel, save);
   const form = el("form", { class: "form-grid", novalidate: true },
     field("Tipo de prestación", select("tipo_prestacion", ENUMS.tipo, LABELS.tipo, r.tipo_prestacion, "—"), { error: errors.tipo_prestacion }),
     field("Fecha de atención", el("input", { name: "fecha_atencion", type: "date", value: original.fecha_atencion }), { error: errors.fecha_atencion }),
