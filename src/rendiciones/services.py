@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from rendiciones.config import Settings, prepare_data_dir
-from rendiciones.db import NotFoundError, Repository
+from rendiciones.db import Repository
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -282,7 +282,7 @@ class RendicionService:
         for rid in sorted((peers | pending) - useless - {rendicion.id}):
             try:
                 pair = self.repo.pair(portal, rendicion.id, rid)
-            except NotFoundError:  # deleted meanwhile
+            except LookupError:  # deleted meanwhile
                 continue
             found.append(Comparison(rid, pair.confirmed, rid in pending))
         return found
