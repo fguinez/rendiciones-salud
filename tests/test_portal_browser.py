@@ -25,7 +25,7 @@ from rendiciones.automation.browser.colmena import ColmenaBrowserClient
 from rendiciones.automation.browser.login import wait_for_login
 from rendiciones.automation.browser.selectors import ChubbUrls, ColmenaUrls
 from rendiciones.automation.browser.session import BrowserOptions, BrowserSession
-from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient, minimal_pdf
+from rendiciones.automation.fake import FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
 from rendiciones.domain import DocRole, RendicionView, Status, TipoPrestacion
@@ -1031,9 +1031,14 @@ def test_chubb_boleta_split_from_a_sent_rendicion(
     bono.write_bytes(minimal_pdf("987655"))
     service.attach_file(split.id, bono, "otro-bono.pdf", DocRole.BONIFICACION_COLMENA)
 
-    report = Pipeline(service, FakeColmenaClient(), make_chubb()).run_once()
+    rendicion = service.repo.get_rendicion(split.id)
 
-    assert (report.chubb_submitted == [split.id]) is sent
+    if sent:
+        make_chubb().submit(rendicion)
+    else:
+        with pytest.raises(PortalError, match=f"N° 4455 de la rendición {approved_rendicion}"):
+            make_chubb().submit(rendicion)
+
     assert len(portals.state.posted("/api/refund")) == int(sent)
 
 
