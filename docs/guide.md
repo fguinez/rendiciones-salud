@@ -183,16 +183,29 @@ Ante la duda rechaza: una orden válida puede no pasar si la foto está torcida,
 mesa, o si tiene una firma, un timbre o un logo grandes. Prueba con el PDF original o con un escaneo
 nítido y recortado.
 
-Al enviar, el resto de la protección sigue igual. Si otra rendición ya se envió con esa orden,
-esta sale solo cuando sus boletas son claramente otras: todas tienen folio y fecha, y no se repite
-ningún folio ni ninguna fecha (tampoco la fecha de atención de la rendición). Un monto distinto no
-basta. Dos boletas del mismo día con la misma orden van mejor en una sola rendición. Si falta un dato, o la rendición que se envió ya no
-conserva sus boletas, queda en `error` y explica por qué, salvo que el portal muestre rechazada
-la solicitud anterior. Corrige los datos o, si de verdad son cobros distintos, usa
-`--allow-duplicate ID`. La comparación usa los datos guardados de cada boleta: revísalos.
+Compartir la orden no autoriza ningún envío. Si otra rendición ya se envió con esa orden, esta
+queda pendiente, sin cambiar de estado, hasta que las compares: en su panel, **Comparar con #N**
+muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). Ábrelos completos y
+confirma solo si son gastos distintos. También puedes compararlas antes de enviar la primera.
+
+- La pantalla advierte si se repite un folio, una fecha, un monto o el prestador, o si un PDF tiene
+  varias páginas y puede traer más de una boleta. Son pistas: que no haya ninguna no prueba que
+  los gastos sean distintos. El texto de una foto no se busca, así que míralas con cuidado.
+- La confirmación vale para esas dos rendiciones, ese portal y esos documentos. Se anula si en
+  cualquiera de las dos cambia un documento, folio, fecha, monto o prestador. Para Chubb se compara
+  de nuevo, porque recibe además los comprobantes de Colmena.
+- La pasada automática y la consola piden lo mismo: `run-pipeline` informa cuáles quedaron por
+  comparar (`uncompared`) y no las envía.
+- Si las une algo más que la orden (la misma boleta, por ejemplo) o ya no están los archivos que se
+  enviaron, no hay nada que confirmar: queda en `error`, como siempre. Si el portal muestra
+  rechazada la solicitud anterior, no hace falta comparar.
 
 Mientras se comparte, la orden no se puede mover, corregir ni eliminar. **Quitar de esta
 rendición**, o eliminar o separar una rendición, no la saca de las demás.
+
+**Si vuelves a una versión anterior de la app**, esta no conoce las órdenes compartidas: cada una
+aparece solo en su rendición de origen, y eliminar esa rendición ahí elimina la orden para todas.
+Antes de volver, respalda la carpeta de datos o quita la orden de las demás rendiciones.
 
 ## Verificación de abonos en el Banco de Chile (opcional)
 
@@ -302,6 +315,8 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST | `/api/documents/move` | `{"document_ids": [...], "rendicion_id"}` mover varios (null = nueva) |
 | POST | `/api/documents/{id}/uses` | `{"rendicion_ids": [...], "confirmed_sha256"}` usar una orden médica en más rendiciones |
 | DELETE | `/api/documents/{id}/uses/{rendicion_id}` | quitar la orden compartida de una rendición |
+| GET | `/api/rendiciones/{id}/comparisons/{otra}` | dos rendiciones con la misma orden, lado a lado, con advertencias y `token` |
+| POST | `/api/rendiciones/{id}/comparisons/{otra}` | `{"token"}` confirmar que son gastos distintos; 409 si algo cambió |
 | GET | `/api/documents/{id}/file` | ver archivo |
 
 Documentación OpenAPI en `http://127.0.0.1:8765/api/docs`.
@@ -326,7 +341,7 @@ src/rendiciones/
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
-  sharing.py       cuándo una orden compartida no bloquea el envío de otra boleta
+  sharing.py       comparación de dos rendiciones con la misma orden médica
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional
   bank/            verificación de abonos: cartola.py (parseo de la cartola), matching.py
                    (calce glosa + suma de montos), expected.py (monto esperado),
