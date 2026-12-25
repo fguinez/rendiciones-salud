@@ -22,6 +22,12 @@ from test_shared_orders_ui import (
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("order_ocr")]
 
+# Fonts differ between systems, so leave room for wider ones.
+WIDE_TEXT = """() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("* { letter-spacing: 0.6px !important; }");
+  document.adoptedStyleSheets = [sheet];
+}"""
 REFRESH = """async () => (await import("/static/js/rendiciones/store.js")).refresh()"""
 NO_AMOUNT = "Falta el monto."
 NO_DETAIL = re.compile("Falta «Detalle de Prestación»")
@@ -191,6 +197,7 @@ def test_box_fits_a_phone_and_is_readable(lone_order: Page, scheme: str) -> None
     """At 375 px nothing overflows, and every text has enough contrast in both themes."""
     lone_order.emulate_media(color_scheme="dark" if scheme == "dark" else "light")
     lone_order.set_viewport_size({"width": 375, "height": 740})
+    lone_order.evaluate(WIDE_TEXT)
     expect(_box(lone_order).get_by_role("button").first).to_be_visible()
 
     overflow = lone_order.evaluate(
