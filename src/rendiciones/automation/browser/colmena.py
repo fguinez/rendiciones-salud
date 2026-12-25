@@ -41,6 +41,7 @@ from rendiciones.automation.browser.common import (
     MARKER_FINAL_CLICK,
     SubmissionLedger,
     private_tmpdir,
+    resend_hint,
     stamp,
     take_screenshot,
     unrejected_request_error,
@@ -448,7 +449,7 @@ class ColmenaBrowserClient:
         if rendicion.monto is None:
             raise PortalError(
                 "Falta el monto de la rendición: sin él no se puede descartar que Colmena ya "
-                "tenga esta solicitud. Complétalo antes de enviarla."
+                "tenga esta solicitud. Vuelve la rendición a borrador y complétalo."
             )
         duplicates = colmena_duplicates(
             items, monto=rendicion.monto, since=rendicion.fecha_atencion, known_ids=known
@@ -458,7 +459,7 @@ class ColmenaBrowserClient:
             raise PortalError(
                 f"Colmena ya tiene la solicitud N° {duplicates[0]} con el mismo monto después "
                 "de la fecha de atención. Si es esta rendición, registra ese N° por la API; si "
-                f"no, reintenta con `run-pipeline --allow-duplicate {rendicion.id}`."
+                f"no, {resend_hint(rendicion.id)}."
             )
         return None
 

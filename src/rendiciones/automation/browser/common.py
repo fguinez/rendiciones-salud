@@ -35,13 +35,21 @@ class SubmissionLedger(Protocol):
     def known_request_ids(self, portal: str) -> set[str]: ...
 
 
+def resend_hint(rendicion_id: int) -> str:
+    """How to send a rendición again on purpose after a duplicate guard moved it to error."""
+    return (
+        "devuélvela a su estado anterior y ejecuta `rendiciones run-pipeline "
+        f"--clients playwright --allow-duplicate {rendicion_id}`"
+    )
+
+
 def unrejected_request_error(portal: str, request_id: str, rendicion_id: int) -> PortalError:
     """Refusal to resend a rendición whose own request the portal does not show as rejected."""
     return PortalError(
         f"Esta rendición ya tiene la solicitud N° {request_id} en {portal} y el portal no la "
         "muestra como rechazada, así que no se envió de nuevo. Para seguir con esa solicitud, "
         "devuelve la rendición a su estado anterior y registra ese N° por la API; si de verdad "
-        f"quieres enviarla otra vez, reintenta con `run-pipeline --allow-duplicate {rendicion_id}`."
+        f"quieres enviarla otra vez, {resend_hint(rendicion_id)}."
     )
 
 

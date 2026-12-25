@@ -120,7 +120,7 @@ class IncompleteRendicionError(ValueError):
         names = ", ".join(labels[name] for name in missing)
         super().__init__(
             f"A la rendición {rendicion_id} le falta: {names}. "
-            "Complétala antes de marcarla como lista"
+            "Complétala en borrador antes de marcarla como lista"
         )
 
 
