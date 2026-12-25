@@ -711,9 +711,14 @@ def test_unattended_pass_leaves_it_pending(
 
 
 def test_console_names_the_ones_to_compare(
-    settings: object, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """``run-pipeline`` says which rendiciones wait for a comparison and where to do it."""
+    monkeypatch.setenv("RENDICIONES_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("RENDICIONES_BROWSER_PROFILE", str(settings.data_dir / "profile"))
     report = PipelineReport(uncompared=[2, 5])
     mocker.patch("rendiciones.pipeline.Pipeline.run_once", return_value=report)
 
