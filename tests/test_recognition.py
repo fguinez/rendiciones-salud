@@ -549,6 +549,12 @@ def test_extract_amount_is_never_truncated(lines: list[str], expected: int | Non
         (["Total 2026", "$ 28.000"], 28000),
         (["Total 2026", "Descuento $ 12.000", "Consulta $ 40.000"], None),
         (["Total 2026"], None),
+        (["Consulta $ 28.000", "Neto $ 23.529", "19% IVA $ 4.471"], 28000),
+        (["Neto $ 23.529", "Impuesto (19%) $ 4.471"], None),
+        (["Neto $ 28.000", "IVA $ 0"], 28000),
+        (["Total 2050", "Efectivo $ 5.000", "Vuelto $ 2.950"], None),
+        (["Examen $ 3.000", "Dcto. $ 950", "Total 2050"], None),
+        (["Total 28.000.- Efectivo 30.000.-"], None),
     ],
 )
 def test_extract_amount_ignores_net_amounts_and_years(
@@ -568,6 +574,8 @@ def test_extract_amount_ignores_net_amounts_and_years(
         ("BOLETA ELECTRÓNICA (39) N° 4501", "4501"),
         ("BOLETA NO AFECTA O EXENTA ELECTRÓNICA (41) N° 4501", "4501"),
         ("FACTURA ELECTRÓNICA (33)\nN° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA (N° 39)", "39"),
+        ("DETALLE FACTURA ELECTRÓNICA (33) N° 77\nBOLETA ELECTRÓNICA N° 4501", None),
         ("BOLETA ELECTRÓNICA (39)", None),
         ("BOLETA ELECTRÓNICA N° (39)", None),
     ],

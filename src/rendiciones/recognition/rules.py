@@ -149,8 +149,10 @@ AMOUNT_RE = re.compile(
     rf"(?:[.,]\d{{1,2}}(?!\d))?(?!{_CUT_SHORT})"
 )
 BARE_AMOUNT_RE = re.compile(
-    rf"(?<![\d.,])(?<![^A-Z][ODQILSBZ])({_GROUPED})(?:[.,]-+)?(?![\d.,]|\s?-|{_CUT_SHORT})"
+    rf"(?<![\d.,])(?<![^A-Z][ODQILSBZ])({_GROUPED})(?![\d.,]|\s?-|{_CUT_SHORT})"
 )
+# "TOTAL 28.000.-": only as the single amount of its line.
+DASHED_AMOUNT_RE = re.compile(rf"^\D*(?<![^A-Z][ODQILSBZ])({_GROUPED})[.,]-+\s*$")
 # Digits without separators could be any number, so the line must be just the total.
 PLAIN_TOTAL_RE = re.compile(
     r"^\W*(?:(?:MONTO\s+)?TOTAL(?:\s+(?:DE\s+)?HONORARIOS?)?(?:\s+A\s+PAGAR)?"
@@ -168,7 +170,7 @@ _NUMBER_MARK = r"(?:N\s?[°O]|NRO|NUMERO)\s*\.?"
 _SII_CODE = r"\(\s*(?:33|34|39|41)\s*\)"
 # A document number: thousands dots allowed; never the start of a RUT, a date or an amount.
 _FOLIO_NUMBER = (
-    r"(?!(?:33|34|39|41)\s*\))"
+    r"(?!(?:(?<=\()|(?<=\(\s))(?:33|34|39|41)\s*\))"
     r"(\d{1,3}(?:\.\d{3})+|\d{1,12})"
     # An OCR letter or gap inside the number would cut it: 45O1, 45.O1, 45 01, 45-01.
     r"(?![\dA-Z_]|[.,][\dA-Z]|[ -][A-Z]\d| ?[.,-] ?\d{2}(?![\d/.-]| DE )| \d\s*(?:\n|$)"
@@ -258,10 +260,20 @@ DISCOUNT_TOTAL_RE = re.compile(
 # Amounts before tax ("MONTO NETO") or the tax itself: only part of the total.
 NET_AMOUNT_RE = re.compile(
     r"^\W*(?:(?:SUB[\s.-]*TOTAL|TOTAL|MONTO|VALOR)\s+)?"
-    r"(?:NETO(?![A-Z]|\s+A\s+PAGAR)|(?:DEL?\s+)?I\.?V\.?A(?![A-Z])(?!\W*INCL))"
+    r"(?:NETO(?![A-Z]|\s+A\s+PAGAR)|(?:DEL?\s+)?I\.?V\.?A(?![A-Z])(?!\W*INC))"
 )
 PLAIN_AMOUNT_RE = re.compile(r"(?<![\d.,])\d{4,7}(?=\s*(?:[.,]?-+)?\s*$)")
-IVA_RE = re.compile(r"(?<![A-Z])I\.?V\.?A(?![A-Z])(?!\W*INCL)")
+# A tax listed apart, unless it is zero or exempt.
+TAX_RE = re.compile(
+    r"^(?!.*(?:EXENT|(?<![\d.,])0\s*%?\s*$)).*"
+    r"(?<![A-Z])(?:I\.?V\.?A(?![A-Z])(?!\W*INC)|IMPUESTO|IMPTO)"
+)
+ZERO_RE = re.compile(r"(?<![\d.,])0\s*$")
+# Money on the page that is not the price: cash, change, points and discounts.
+NOT_THE_PRICE_RE = re.compile(
+    r"EFECTIVO|VUELTO|PUNTOS|DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO|\$\s*-|-\s*\$"
+)
+UNPARSED_DIGITS_RE = re.compile(r"(?<![\d.,])(?!20\d\d(?!\d))\d{4,}[^\w)]*$")
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 HONORARIOS_TOTAL_LABEL = re.compile(r"TOTAL\s+(?:DE\s+)?HONORARIOS?")
 NET_LABELS = re.compile(r"RETEN|IMPTO|IMPUESTO|\bLIQUIDO\b")
@@ -432,7 +444,7 @@ def extract_date(lines: list[str]) -> date | None:
 def _line_amounts(line: str, labelled: bool) -> list[int]:
     raw = AMOUNT_RE.findall(line)
     if not raw and labelled:
-        raw = BARE_AMOUNT_RE.findall(line)
+        raw = BARE_AMOUNT_RE.findall(line) or DASHED_AMOUNT_RE.findall(line)
     return [a for a in (parse_amount(m) for m in raw) if a]
 
 
@@ -448,22 +460,25 @@ def _looks_like_year(number: int) -> bool:
 
 
 def _fallback_total(
-    lines: list[str], plain: list[int], every: list[int], before_tax: list[int], has_iva: bool
+    lines: list[str], plain: list[int], every: list[int], before_tax: list[int], has_tax: bool
 ) -> int | None:
     """The total when no line labels one with a well-formed amount.
 
-    "TOTAL 2026" may be a year, so any larger amount written as money beats it. That amount is
-    not the total either when there is a discount.
+    "TOTAL 2026" may be a year, so the only amount written as money beats it. An amount that
+    disagrees with a labelled one is not trusted next to discounts, cash or points.
     """
     largest = max(every, default=0)
-    readable = [p for p in plain if not _looks_like_year(p) or 0 < largest <= p]
+    readable = [p for p in plain if not _looks_like_year(p) or p in every or 0 < largest <= p]
     if readable:
         return max(readable)
-    if before_tax and not has_iva:
-        return max(before_tax)
-    if (plain or before_tax) and any("DESCUENTO" in line for line in lines):
+    net = max(before_tax, default=0)
+    if net and largest <= net:
+        return None if has_tax else net
+    if plain and len(set(every)) > 1:
         return None
-    return largest if largest > max(before_tax, default=0) else None
+    if (plain or net) and any(NOT_THE_PRICE_RE.search(line) for line in lines):
+        return None
+    return largest or None
 
 
 def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int | None]:
@@ -481,9 +496,10 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
     plain: list[int] = []
     every: list[int] = []
     before_tax: list[int] = []
-    has_iva = unreadable_net = False
+    has_tax = unreadable_net = False
     unreadable = unreadable_honorarios = False
     for i, line in enumerate(lines):
+        has_tax = has_tax or bool(TAX_RE.search(line))
         net = NET_LABELS.search(line) if is_boleta else None
         if net:
             line = line[: net.start()]
@@ -493,7 +509,6 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         is_subtotal = bool(SUBTOTAL_RE.search(line)) and "TOTAL" not in SUBTOTAL_RE.sub("", line)
         net_label = NET_AMOUNT_RE.match(line)
         is_before_tax = bool(net_label and not TOTAL_LABELS.search(line, net_label.end()))
-        has_iva = has_iva or (is_before_tax and bool(IVA_RE.search(line)))
         is_total = bool(TOTAL_LABELS.search(line)) or (not is_boleta and "LIQUIDO" in line)
         labelled = is_honorarios or is_bonif or is_total
         amounts = _line_amounts(line, labelled)
@@ -507,9 +522,11 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         if is_before_tax and not amounts:
             amounts = [int(n) for n in PLAIN_AMOUNT_RE.findall(line)]
         broken = _has_unreadable_amount(line) or (
-            is_honorarios and not amounts and bool(re.search(r"\d{4}", line))
+            is_honorarios and not amounts and bool(UNPARSED_DIGITS_RE.search(line))
         )
-        if not amounts and not broken and labelled and not net and not (is_bonif and is_total):
+        own_zero = is_before_tax and bool(ZERO_RE.search(line))
+        looks_below = labelled and not net and not own_zero and not (is_bonif and is_total)
+        if not amounts and not broken and looks_below:
             following = lines[i + 1] if i + 1 < len(lines) else ""
             if not (
                 NET_LABELS.search(following)
@@ -541,9 +558,9 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
     elif totals:
         total = max(totals)
     elif unreadable_net:
-        total = _fallback_total(lines, plain, [], [], has_iva)
+        total = _fallback_total(lines, plain, [], [], has_tax)
     else:
-        total = _fallback_total(lines, plain, every, before_tax, has_iva)
+        total = _fallback_total(lines, plain, every, before_tax, has_tax)
     bonificado = max(bonif) if bonif else None
     if doc_type != DocType.COMPROBANTE_BONIFICACION and bonificado and not total:
         total = bonificado
@@ -633,11 +650,14 @@ def extract_folio(norm: str, doc_type: DocType) -> str | None:
 def _is_mention(norm: str, match: re.Match[str]) -> bool:
     """Whether a boleta named mid-line, with the title further up, is another document.
 
-    So is a second title with the SII code, as in the list of referenced documents.
+    With the SII code, so is any second title: a list of referenced documents.
     """
-    if re.search(_SII_CODE, match.group()) and PAYMENT_TITLE_RE.search(norm, 0, match.start()):
-        return True
     line_start = norm.rfind("\n", 0, match.start()) + 1
+    if re.search(_SII_CODE, match.group()):
+        if PAYMENT_TITLE_RE.search(norm, 0, match.start()):
+            return True
+        if norm[line_start : match.start()].strip(" |"):
+            return bool(PAYMENT_TITLE_RE.search(norm, match.end()))
     return (
         bool(norm[line_start : match.start()].strip(" |"))
         and not match.group().startswith("FOLIO")
