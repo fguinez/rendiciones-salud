@@ -674,7 +674,7 @@ dialog .toasts { bottom: 76px; }
   main { padding: 12px; gap: 12px; }
   .page-actions { width: 100%; }
   .page-actions .button { flex: 1; }
-  .pipeline-actions { margin-left: 0; width: 100%; }
+  .pipeline-actions { flex-wrap: wrap; margin-left: 0; width: 100%; }
   .pipeline-actions .button { flex: 1; }
   .toolbar-right { margin-left: 0; width: 100%; }
   .toolbar-right .sort-select { flex: 1; }
