@@ -5,6 +5,7 @@ The browser only talks to 127.0.0.1 (``allowed_hosts``); real portals are never 
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
+from conftest import fixture_text, render_pdf
 from portal_server import PortalServer
 from rendiciones.accounts import STATE_FILE, LoginLog, LoginResult
 from rendiciones.automation.base import PortalError, PortalState, SessionExpiredError
@@ -28,7 +30,7 @@ from rendiciones.automation.browser.session import BrowserOptions, BrowserSessio
 from rendiciones.automation.fake import FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
-from rendiciones.domain import DocRole, RendicionView, Status, TipoPrestacion
+from rendiciones.domain import DocRole, DocType, RendicionView, Status, TipoPrestacion
 from rendiciones.pipeline import Outcome, Pipeline, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 
@@ -774,6 +776,66 @@ def test_colmena_boleta_split_from_a_sent_rendicion(
     assert ("N° 777" in (view.error_message or "")) is not sent
 
 
+def _rendicion_with_the_order_of(
+    service: RendicionService, sent: int, boleta: str
+) -> RendicionView:
+    """A ``lista`` rendición with this boleta and the orden médica of ``sent``."""
+    result = service.ingest(io.BytesIO(render_pdf(boleta)), "otra.pdf", None, "b2")
+    assert result.document_id is not None
+    other = service.move_document(result.document_id, None)
+    order = next(
+        d
+        for d in service.repo.get_rendicion(sent).documents
+        if d.extraction.doc_type == DocType.ORDEN_MEDICA
+    )
+    service.share_order(order.id, [other.id], order.sha256)
+    service.edit(
+        other.id,
+        tipo_prestacion=TipoPrestacion.CONSULTA_MEDICA,
+        fecha_atencion=date(2026, 10, 10),
+        monto=40000,
+    )
+    return service.set_status(other.id, Status.LISTA)
+
+
+SENT_BOLETA = fixture_text("boleta_laboratorio")
+NEW_BOLETA = (
+    SENT_BOLETA.replace("000981", "000982")
+    .replace("03/10/2026", "10/10/2026")
+    .replace("8.500", "24.500")
+    .replace("24.000", "40.000")
+)
+SHARED_ORDER_CASES = pytest.mark.parametrize(
+    ("boleta", "sent"),
+    [(NEW_BOLETA, True), (SENT_BOLETA + "Copia cliente", False)],
+    ids=["other-boleta", "same-boleta"],
+)
+
+
+@SHARED_ORDER_CASES
+def test_colmena_boleta_with_the_order_of_a_live_request(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+    boleta: str,
+    sent: bool,
+) -> None:
+    """A clearly different boleta is sent with the shared order; a copy of the sent one is not."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": "En revisión"}
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    other = _rendicion_with_the_order_of(service, lab_rendicion, boleta)
+
+    report = Pipeline(service, make_colmena(), FakePortalClient("chubb")).run_once()
+
+    assert (report.colmena_submitted == [other.id]) is sent
+    assert len(portals.state.posted("reembolso-web/solicitud")) == int(sent)
+    message = service.repo.get_rendicion(other.id).error_message or ""
+    assert ("mismo folio" in message) is not sent
+
+
 def test_colmena_earlier_own_request_still_blocks_after_a_forced_resend(
     service: RendicionService,
     lab_rendicion: int,
@@ -1040,6 +1102,40 @@ def test_chubb_boleta_split_from_a_sent_rendicion(
             make_chubb().submit(rendicion)
 
     assert len(portals.state.posted("/api/refund")) == int(sent)
+
+
+@SHARED_ORDER_CASES
+def test_chubb_boleta_with_the_order_of_a_live_request(
+    service: RendicionService,
+    approved_rendicion: int,
+    portals: PortalServer,
+    make_chubb: Callable[..., ChubbBrowserClient],
+    tmp_path: Path,
+    boleta: str,
+    sent: bool,
+) -> None:
+    """Chubb gets the other boleta with the shared order, and no copy of the one it has."""
+    portals.state.history = [
+        {"fecha": "01/11/2026", "id": "4455", "estado": "En Proceso", "monto": "$ 0"}
+    ]
+    record_submission(service, approved_rendicion, Portal.CHUBB, "4455")
+    other = _rendicion_with_the_order_of(service, approved_rendicion, boleta)
+    record_submission(service, other.id, Portal.COLMENA, "987655")
+    record_result(service, other.id, Portal.COLMENA, Outcome.APPROVED, 16800)
+    bono = tmp_path / "otro-bono.pdf"
+    bono.write_bytes(minimal_pdf("987655"))
+    service.attach_file(other.id, bono, "otro-bono.pdf", DocRole.BONIFICACION_COLMENA)
+    rendicion = service.repo.get_rendicion(other.id)
+
+    if sent:
+        make_chubb().submit(rendicion)
+    else:
+        with pytest.raises(PortalError, match="mismo folio"):
+            make_chubb().submit(rendicion)
+
+    posted = portals.state.posted("/api/refund")
+    assert len(posted) == int(sent)
+    assert all(p.count(b'name="soportes"') == 3 for p in posted)
 
 
 def test_chubb_dry_run_does_not_send(

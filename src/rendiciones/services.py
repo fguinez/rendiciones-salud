@@ -24,7 +24,9 @@ from rendiciones.domain import (
 )
 from rendiciones.grouping import GroupItem, group_items, summarize
 from rendiciones.recognition.base import Classifier, RecognitionInput
+from rendiciones.recognition.order_check import order_file_problem
 from rendiciones.recognition.text import extract_text
+from rendiciones.sharing import order_fields_problem
 from rendiciones.storage import FileStore, UploadError, sanitize_filename, sanitize_relative_folder
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,10 @@ logger = logging.getLogger(__name__)
 
 class NotEditableError(ValueError):
     """Raised when editing a rendición that already left borrador/lista."""
+
+
+class SharedDocumentError(ValueError):
+    """Raised when a document cannot be shared, or changed because it is shared."""
 
 
 @dataclass
@@ -155,7 +161,11 @@ class RendicionService:
         if not pending:
             return result
         drafts = [r.id for r in self.repo.list_rendiciones(Status.BORRADOR)]
-        existing_docs = [d for d in self.repo.documents_of(drafts) if d.role == DocRole.SOPORTE]
+        existing_docs = [
+            d
+            for d in self.repo.documents_of(drafts)
+            if d.role == DocRole.SOPORTE and not d.is_shared
+        ]
         items = [to_item(d) for d in pending + existing_docs]
         pending_ids = {d.id for d in pending}
         for group in group_items(items):
@@ -206,6 +216,52 @@ class RendicionService:
                 "y no se puede editar"
             )
 
+    def _require_unshared(self, doc: DocumentView) -> None:
+        if doc.is_shared:
+            uses = ", ".join(f"#{rid}" for rid in doc.used_in)
+            raise SharedDocumentError(
+                f"«{doc.original_name}» se usa en varias rendiciones ({uses}). "
+                "Quítala de las otras antes de moverla, corregirla o eliminarla"
+            )
+
+    def share_order(self, doc_id: int, rendicion_ids: list[int], sha256: str) -> DocumentView:
+        """Use one orden médica in more rendiciones, all or none.
+
+        ``sha256`` is the file the user looked at and confirmed as an orden médica. The stored
+        fields are not enough: the file is read again and must show nothing of a payment.
+        """
+        doc = self.repo.get_document(doc_id)
+        targets = [rid for rid in dict.fromkeys(rendicion_ids) if rid != doc.rendicion_id]
+        targets = [rid for rid in targets if rid not in doc.used_in]
+        if doc.rendicion_id is None or not targets:
+            raise SharedDocumentError("Elige otra rendición donde usar la orden médica")
+        for rendicion_id in targets:
+            self._require_editable(self.repo.get_rendicion(rendicion_id))
+        if sha256 != doc.sha256:
+            raise SharedDocumentError("El archivo confirmado no es este documento: revísalo")
+        problem = order_fields_problem(doc) or order_file_problem(doc.path, doc.mime)
+        if problem:
+            logger.info("document %d refused as a shared order", doc_id)
+            raise SharedDocumentError(
+                f"«{doc.original_name}» no se puede usar en varias rendiciones: {problem}. "
+                "Es para no cobrar dos veces la misma boleta"
+            )
+        self.repo.share_document(doc_id, targets)
+        for rendicion_id in targets:
+            self.refresh_summary(rendicion_id)
+            self._demote_if_incomplete(rendicion_id, via="orden_compartida")
+        logger.info("document %d shared with %d more rendiciones", doc_id, len(targets))
+        return self.repo.get_document(doc_id)
+
+    def unshare_order(self, doc_id: int, rendicion_id: int) -> None:
+        """Take a shared orden médica out of one rendición; the others keep it."""
+        doc = self.repo.get_document(doc_id)
+        self._require_editable(self.repo.get_rendicion(rendicion_id))
+        if not doc.is_shared or rendicion_id not in doc.used_in:
+            raise SharedDocumentError("Ese documento no se comparte con esta rendición")
+        self.repo.unshare_document(doc_id, rendicion_id)
+        self._after_removal(rendicion_id, [doc_id])
+
     def edit(
         self,
         rendicion_id: int,
@@ -251,6 +307,7 @@ class RendicionService:
     def edit_document(self, doc_id: int, edit: DocumentEdit) -> DocumentView:
         """Correct a document's extracted fields and refresh its rendición's summary."""
         doc = self.repo.get_document(doc_id)
+        self._require_unshared(doc)
         if doc.rendicion_id is not None:
             self._require_editable(self.repo.get_rendicion(doc.rendicion_id))
         if not edit.sent:
@@ -292,6 +349,8 @@ class RendicionService:
         without documents are deleted.
         """
         docs = [self.repo.get_document(doc_id) for doc_id in dict.fromkeys(doc_ids)]
+        for doc in docs:
+            self._require_unshared(doc)
         sources = list(dict.fromkeys(d.rendicion_id for d in docs if d.rendicion_id is not None))
         for source_id in sources:
             self._require_editable(self.repo.get_rendicion(source_id))
@@ -337,6 +396,7 @@ class RendicionService:
     def delete_document(self, doc_id: int) -> None:
         """Delete a document (row and file)."""
         doc = self.repo.get_document(doc_id)
+        self._require_unshared(doc)
         if doc.rendicion_id is not None:
             self._require_editable(self.repo.get_rendicion(doc.rendicion_id))
         self.repo.delete_document(doc_id)
@@ -427,7 +487,7 @@ class RendicionService:
         before = None
         if existing is not None:
             before = _Placement(existing.rendicion_id, existing.role)
-            if existing.rendicion_id not in (None, rendicion_id):
+            if existing.rendicion_id not in (None, rendicion_id) or existing.is_shared:
                 raise UploadError("El archivo ya pertenece a otra rendición")
             doc_id = existing.id
             self.repo.set_document_rendicion(doc_id, rendicion_id)
