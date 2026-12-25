@@ -82,7 +82,7 @@ export async function busy(button, fn) {
  * Accessible replacement for ``confirm()``. Resolves true when confirmed.
  * ``body`` may be a string or DOM nodes.
  */
-export function confirmDialog({ title, body, confirmLabel = "Confirmar", cancelLabel = "Cancelar", danger = false }) {
+export function confirmDialog({ title, body, confirmLabel = "Confirmar", cancelLabel = "Cancelar", danger = false, focusCancel = danger }) {
   const dialog = $("#confirm-dialog");
   const returnFocus = document.activeElement;
   const ok = el("button", { class: `button ${danger ? "danger-solid" : ""}`.trim(), type: "button", value: "ok" }, confirmLabel);
@@ -107,7 +107,7 @@ export function confirmDialog({ title, body, confirmLabel = "Confirmar", cancelL
     cancel.addEventListener("click", () => finish(false));
     dialog.addEventListener("cancel", (e) => { e.preventDefault(); finish(false); }, { signal: listeners.signal });
     dialog.showModal();
-    (danger ? cancel : ok).focus();
+    (focusCancel ? cancel : ok).focus();
   });
 }
 

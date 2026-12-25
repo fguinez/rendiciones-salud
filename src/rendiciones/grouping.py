@@ -178,6 +178,21 @@ def _ambiguity(members: list[GroupItem]) -> str | None:
     return None
 
 
+def may_sum_boletas(items: list[GroupItem], monto: int | None) -> bool:
+    """True when ``monto`` adds up boletas that may be one, or may belong to separate claims.
+
+    That is, boletas not known to be the same nor different, usually for lack of a folio. The
+    confidence cannot tell: a lone boleta has the same one.
+    """
+    payments = [i for i in items if i.doc_type in PAYMENT_TYPES and i.monto]
+    if monto is None or monto <= max((p.monto or 0 for p in payments), default=0):
+        return False
+    return any(
+        not _same_payment(a, b) and not _distinct_payments(a, b)
+        for a, b in combinations(payments, 2)
+    )
+
+
 def _payments_conflict(left: list[GroupItem], right: list[GroupItem]) -> bool:
     return any(_distinct_payments(a, b) for a in left for b in right)
 

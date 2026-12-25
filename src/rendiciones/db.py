@@ -6,13 +6,14 @@ import json
 import sqlite3
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from rendiciones.config import FILE_MODE
 from rendiciones.domain import (
+    AmountReview,
     BankPaymentView,
     DocRole,
     DocType,
@@ -369,8 +370,12 @@ class Repository:
             payments = conn.execute(
                 "SELECT * FROM bank_payments WHERE rendicion_id = ?", (rendicion_id,)
             ).fetchall()
+            reviews = self._amount_reviews(conn, rendicion_id)
         return self._rendicion(
-            row, [self._doc(d) for d in docs], {p["account"]: self._payment(p) for p in payments}
+            row,
+            [self._doc(d) for d in docs],
+            {p["account"]: self._payment(p) for p in payments},
+            reviews.get(rendicion_id),
         )
 
     def list_rendiciones(self, status: Status | None = None) -> list[RendicionView]:
@@ -386,6 +391,7 @@ class Repository:
                 "SELECT * FROM documents WHERE rendicion_id IS NOT NULL ORDER BY id"
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
+            reviews = self._amount_reviews(conn)
         by_rid: dict[int, list[DocumentView]] = {}
         for d in docs:
             by_rid.setdefault(int(d["rendicion_id"]), []).append(self._doc(d))
@@ -393,7 +399,12 @@ class Repository:
         for p in payments:
             paid.setdefault(int(p["rendicion_id"]), {})[p["account"]] = self._payment(p)
         return [
-            self._rendicion(r, by_rid.get(int(r["id"]), []), paid.get(int(r["id"]), {}))
+            self._rendicion(
+                r,
+                by_rid.get(int(r["id"]), []),
+                paid.get(int(r["id"]), {}),
+                reviews.get(int(r["id"])),
+            )
             for r in rows
         ]
 
@@ -740,6 +751,33 @@ class Repository:
         )
 
     @staticmethod
+    def _amount_reviews(
+        conn: sqlite3.Connection, rendicion_id: int | None = None
+    ) -> dict[int, AmountReview]:
+        """Replay the events that settle a monto: typed, confirmed or recomputed."""
+        rows = conn.execute(
+            "SELECT rendicion_id, kind, detail_json FROM events "
+            "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados') "
+            "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
+            (rendicion_id, rendicion_id),
+        ).fetchall()
+        reviews: dict[int, AmountReview] = {}
+        for row in rows:
+            rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
+            review = reviews.get(rid, AmountReview())
+            if row["kind"] == "monto_confirmado":
+                reviews[rid] = replace(
+                    review,
+                    confirmed_monto=detail["monto"],
+                    document_ids=frozenset(detail["document_ids"]),
+                )
+            elif row["kind"] == "valores_desbloqueados":
+                reviews[rid] = replace(review, typed=False)
+            elif "monto" in detail.get("fields", ()):
+                reviews[rid] = replace(review, typed=True)
+        return reviews
+
+    @staticmethod
     def _payment(row: sqlite3.Row) -> BankPaymentView:
         return BankPaymentView(
             account=str(row["account"]),
@@ -757,6 +795,7 @@ class Repository:
         row: sqlite3.Row,
         docs: list[DocumentView],
         payments: dict[str, BankPaymentView] | None = None,
+        amount_review: AmountReview | None = None,
     ) -> RendicionView:
         return RendicionView(
             id=int(row["id"]),
@@ -788,6 +827,7 @@ class Repository:
             chubb_resolved_at=_dt(row["chubb_resolved_at"]),
             documents=tuple(docs),
             bank_payments=payments or {},
+            amount_review=amount_review or AmountReview(),
         )
 
 

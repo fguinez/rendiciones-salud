@@ -346,6 +346,8 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .issue .icon { width: 13px; height: 13px; }
 .issue.warn { color: var(--warn); }
 .issue.bad { color: var(--bad); }
+.issue.amount { color: var(--text); background: var(--warn-soft); padding: 0 6px; border-radius: 4px; }
+.issue.amount .icon { color: var(--warn); }
 .issue.reason { flex: 0 1 auto; min-width: 0; }
 .issue.reason > span { overflow: hidden; text-overflow: ellipsis; }
 @container list (max-width: 520px) {
@@ -455,6 +457,10 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .callout.compact { padding: 7px 10px; }
 .callout.warn { display: grid; gap: 6px; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); }
 .callout-title { margin: 0; font-weight: 600; }
+.callout.amount { border-color: var(--warn); }
+.callout.amount p { margin: 0; }
+.callout.amount .callout-title { display: flex; gap: 6px; align-items: center; }
+.callout.amount .button { justify-self: start; }
 .callout ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .callout li { display: flex; gap: 6px; align-items: flex-start; }
 .callout li .icon { width: 14px; height: 14px; margin-top: 2px; }
@@ -543,7 +549,9 @@ dialog.confirm { width: 440px; padding: 20px; }
 .dialog-body p { margin: 0 0 8px; }
 .dialog-lead { font-weight: 600; color: var(--text); }
 .dialog-list { margin: 0 0 8px; padding-left: 18px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.dialog-list.amounts { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.dialog-list ul { padding-left: 18px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 dialog.batch { width: min(1120px, calc(100vw - 24px)); height: min(820px, calc(100vh - 24px)); }
 dialog.batch[open] { display: flex; flex-direction: column; }
