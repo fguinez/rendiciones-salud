@@ -57,6 +57,7 @@ continúa).
 | `db.py` | `Repository` over SQLite: `rendiciones`, `documents`, `events`, `submission_markers`, `bank_payments` |
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
+| `summary.py` | Yearly summary (pure): splits each monto into Colmena, Chubb, pending and out of pocket, which always add up to it |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
 | `rut.py` | RUT parsing, check digit, formatting |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
@@ -64,7 +65,7 @@ continúa).
 | `automation/fake.py` | `FakeColmenaClient`, `FakeChubbClient`: in-memory, approve everything, ids like `COLMENA-00001` |
 | `automation/browser/` | Playwright clients: `colmena.py`, `chubb.py`; `selectors.py` (all URLs and selectors), `mappings.py` (pure prestación tables and parsers), `session.py` (persistent profile), `files.py` (size limits, recompression), `login.py`, `autologin.py` |
 | `bank/` | `bancochile.py` (read-only Playwright client), `cartola.py` (payload parsing), `matching.py` (glosa + exact-sum matching), `expected.py` (expected transfer per insurer), `settings.py` (`data/bank.json`), `fake.py` (`FakeBankClient`, `PayingFakeBank` for demos) |
-| `static/` | UI: `index.html`, `styles.css`, ES modules without a build step in `js/` (`core.js`, `feedback.js`, `flow.js`, `flujo.js`, `pipeline.js`, `cuentas.js`, `rendiciones/*.js`) |
+| `static/` | UI: `index.html`, `styles.css`, ES modules without a build step in `js/` (`core.js`, `feedback.js`, `flow.js`, `flujo.js`, `pipeline.js`, `resumen.js`, `cuentas.js`, `rendiciones/*.js`) |
 
 When a portal changes its markup, edits should land in `automation/browser/selectors.py`
 and, for vocabulary, `mappings.py`.

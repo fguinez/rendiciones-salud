@@ -20,6 +20,27 @@ tipo de prestación, fecha y monto, eliminar, y marcarla como **lista para envia
 tarjeta muestra el avance por cuenta: un punto por cuenta (Colmena, Chubb) con su color y
 estado (pendiente, por enviar, en revisión, aprobada, rechazada, error, no continúa).
 
+La pestaña **Resumen** (`#resumen?year=2026`) muestra, por año, cuánto se gastó y en qué quedó,
+también por tipo de prestación y por prestador. El año es el de la **fecha de atención**. Cada
+monto se reparte en cuatro partes que siempre suman lo gastado:
+
+| Parte | Qué incluye |
+| --- | --- |
+| Aprobado por Colmena · por Chubb | lo que respondió cada aseguradora para la solicitud vigente, haya llegado o no al banco |
+| Pendiente | lo que está por enviar, en revisión o con error, y las aprobaciones sin monto informado |
+| De tu bolsillo | lo que quedó tras la respuesta final: no cubierto, rechazado, o el saldo de Colmena si Chubb no está en el flujo |
+
+- Una rendición en `error` conserva lo ya aprobado y el resto queda pendiente. Si falló después
+  de una respuesta final, vale esa respuesta.
+- No se suman, y se cuentan aparte: borradores (también los reabiertos tras un envío), montos por
+  confirmar y rendiciones sin monto o sin una fecha válida. Si las aseguradoras aprueban más que el monto, el
+  exceso se avisa y tampoco se suma.
+- «Llegó al banco» viene de la verificación de abonos (ver más abajo) y se muestra aparte de lo
+  aprobado. Los excedentes de Colmena no se incluyen, aunque hayan
+  llegado en la misma transferencia: se leen del PDF del comprobante, no de su respuesta.
+- La mediana de días va desde el envío hasta que la app vio la respuesta, así que depende de cada
+  cuánto se hacen las pasadas.
+
 En la pestaña **Flujo** (`http://127.0.0.1:8765/#flujo`) se edita a qué cuentas se envía
 cada rendición y en qué orden: las cuentas se arrastran entre etapas (las de una misma etapa
 van en paralelo) o fuera del flujo. Se guarda en `data/workflow.json` y lo usan las pasadas
@@ -243,6 +264,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST | `/api/rendiciones/{id}/recompute` | descartar valores manuales y recalcular desde los documentos |
 | POST | `/api/rendiciones/{id}/confirm-amount` | `{"monto"}` confirma un monto que puede sumar más de una boleta (`monto_por_confirmar`); sin eso, pasar a `lista` responde 409 |
 | PUT | `/api/rendiciones/{id}/grouping` | `{"confidence", "reason"}` (restaurar agrupación al deshacer) |
+| GET | `/api/summary?year=2026` | resumen del año de atención (sin `year`: el actual o el último con datos) |
 | POST | `/api/uploads` | multipart `files[]`, `paths[]`, `batch_id`, `group` |
 | POST | `/api/batches/{batch_id}/group` | agrupar un lote subido con `group=false` |
 | POST/DELETE | `/api/documents/{id}/move` · `/api/documents/{id}` | mover / eliminar documento |
@@ -263,6 +285,7 @@ src/rendiciones/
   services.py      ingesta, agrupación, edición (fachada usada por API y CLI)
   pipeline.py      orquestación de envíos y consultas + record_submission/record_result
   workflow.py      a qué cuentas va cada rendición y en qué orden (data/workflow.json)
+  summary.py       resumen anual (funciones puras): gastado, aprobado, pendiente, de tu bolsillo
   runner.py        pasadas lanzadas desde la interfaz, en un hilo aparte
   locking.py       candado entre procesos para el navegador compartido
   accounts.py      cuentas en la interfaz: credenciales, historial y trabajos de login
@@ -283,7 +306,7 @@ src/rendiciones/
                    login.py, autologin.py (llena el login con la cuenta guardada)
   static/          interfaz (HTML/JS/CSS sin dependencias, módulos ES sin build)
     js/            core.js (helpers, API), feedback.js (toasts, diálogos), flow.js,
-                   pipeline.js, flujo.js, cuentas.js
+                   pipeline.js, resumen.js, flujo.js, cuentas.js
       rendiciones/ store.js (estado y URL), filters.js, list.js, panel.js (panel lateral),
                    batch.js (revisión del lote), upload.js, dnd.js, actions.js, index.js
 ```
