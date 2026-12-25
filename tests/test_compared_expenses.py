@@ -565,10 +565,37 @@ def test_scan_deleted_after_the_live_request_still_blocks(
         refuse_if_already_sent(service.repo, "colmena", service.repo.get_rendicion(other), _states)
 
 
+def test_deletion_after_a_wrong_number_still_blocks(
+    service: RendicionService,
+    settings: Settings,
+    order: DocumentView,
+    other: int,
+    upload: Upload,
+) -> None:
+    """In an older version a N° of another rendición could be noted for an interrupted send."""
+    sender = home(order)
+    third = home(upload(OTHER_BOLETA.replace("000982", "000990").replace("20/12", "15/08")))
+    _register(service, third, "COLMENA-00001", clicks=False)
+    service.repo.set_marker(sender, "colmena", "final_click")
+    record_submission(service, sender, Portal.COLMENA, "COLMENA-00001")
+    record_result(service, sender, Portal.COLMENA, Outcome.REJECTED)
+    service.set_status(sender, Status.BORRADOR)
+    service.delete_document(files_of(service, sender)[0])
+    service.edit(sender, monto=1000, fecha_atencion=date(2026, 10, 3))
+    _register(service, sender, "COLMENA-00002", clicks=False)
+    _old(service, settings)
+    share(service, order, other)
+    confirm(service, "colmena", other, sender)
+
+    with pytest.raises(PortalError, match="ya no están aquí"):
+        refuse_if_already_sent(service.repo, "colmena", service.repo.get_rendicion(other), _states)
+
+
 CLICK = ("colmena_marcador", {"state": "final_click"})
 DONE = ("colmena_marcador", {"state": "done"})
 CLEARED = ("colmena_marcador_borrado", {"via": "cli"})
 FIRST, SECOND = (("colmena_enviada", {"request_id": n}) for n in ("N1", "N2"))
+OF_ANOTHER = ("enviada_de_otra", {"request_id": "N1"})
 OF_CHUBB = ("chubb_marcador", {"state": "final_click"})
 
 
@@ -586,6 +613,9 @@ OF_CHUBB = ("chubb_marcador", {"state": "final_click"})
         ([CLICK, CLEARED, FIRST], "N1", 1),
         ([CLICK, FIRST, CLICK, FIRST, SECOND], "N2", 3),
         ([CLICK, DONE, CLEARED, CLICK, DONE, SECOND], "N2", 1),
+        ([OF_ANOTHER, CLICK, FIRST, SECOND], "N2", 2),
+        ([OF_ANOTHER, CLICK, FIRST], "N1", 2),
+        ([CLICK, FIRST, OF_ANOTHER, SECOND], "N2", 4),
         ([CLICK, DONE, FIRST, CLICK], "", 4),
         ([CLICK, DONE, FIRST, CLICK], "N2", 1),
         ([OF_CHUBB, CLICK, FIRST], "N1", 2),
