@@ -130,6 +130,10 @@ Seguridad ante dobles envíos:
   en `error` con ese N°: regístralo por la API para seguir con ella, o usa
   `run-pipeline --clients playwright --allow-duplicate ID` para enviarla otra vez (tras
   devolverla a su estado anterior).
+- Eso vale también si la app la tiene como rechazada pero el portal ya no muestra esa
+  solicitud: el resultado guardado pudo registrarse por la API, así que no basta para
+  reenviar. Confirma el rechazo en el portal y usa `--allow-duplicate ID`; la interfaz no
+  ofrece esta salida.
 - La app recuerda con qué archivos se envió cada solicitud. Si uno de ellos pasa a otra
   rendición (al moverlo, separar, juntar, o eliminarlo y volver a subir el mismo archivo),
   esa rendición tampoco se envía mientras el portal no muestre rechazada **cada** solicitud

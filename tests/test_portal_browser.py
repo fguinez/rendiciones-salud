@@ -685,6 +685,25 @@ def test_colmena_own_request_missing_from_portal_blocks_resubmission(
     assert portals.state.posts == []
 
 
+def test_colmena_stored_rejection_does_not_replace_the_portal_answer(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+) -> None:
+    """A rejection only stored locally, which the API can also write, never allows a resend."""
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    detail = {"raw": {"estado": 7, "glsEstado": "Rechazada"}}
+    record_result(service, lab_rendicion, Portal.COLMENA, Outcome.REJECTED, detail=detail)
+    service.set_status(lab_rendicion, Status.BORRADOR)
+    rendicion = service.set_status(lab_rendicion, Status.LISTA)
+
+    with pytest.raises(PortalError, match="--allow-duplicate"):
+        make_colmena().submit(rendicion)
+
+    assert portals.state.posts == []
+
+
 @pytest.mark.parametrize(
     ("estado", "allowed"), [("Rechazada", False), ("En revisión", True)], ids=["rejected", "flag"]
 )
