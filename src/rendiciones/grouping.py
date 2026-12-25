@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import combinations
 
 from rendiciones.domain import PAYMENT_TYPES, SUPPORT_TYPES, DocType, TipoPrestacion
 
 SUPPORT_MAX_DAYS = 3
 FOLDER_MAX_DAYS = 45
 SINGLE_DOC_CONFIDENCE = 0.6
+AMBIGUOUS_CONFIDENCE = 0.6  # below the UI's review threshold
 
 
 @dataclass(frozen=True)
@@ -131,14 +133,47 @@ def _support_links(items: list[GroupItem]) -> list[_Link]:
 
 
 def _distinct_payments(a: GroupItem, b: GroupItem) -> bool:
-    """True when two payment documents prove different services (folio, else date)."""
+    """True when two payment documents prove different services (folio, else date).
+
+    Folios are numbered per provider, and an equal folio with both another date and another
+    amount is a misread one.
+    """
     if a.doc_type not in PAYMENT_TYPES or b.doc_type not in PAYMENT_TYPES:
         return False
+    other_date = bool(a.fecha and b.fecha and a.fecha != b.fecha)
     if a.folio and b.folio:
-        return a.folio != b.folio
+        other_provider = bool(
+            a.provider_rut and b.provider_rut and a.provider_rut != b.provider_rut
+        )
+        misread = other_date and _different_amounts(a, b)
+        return a.folio != b.folio or other_provider or misread
     if a.folio or b.folio:
         return False
-    return bool(a.fecha and b.fecha and a.fecha != b.fecha)
+    return other_date
+
+
+def _different_amounts(a: GroupItem, b: GroupItem) -> bool:
+    return bool(a.monto and b.monto and a.monto != b.monto)
+
+
+def _same_payment(a: GroupItem, b: GroupItem) -> bool:
+    """True when two payment documents are copies of one boleta; either may lack its RUT."""
+    return bool(a.folio and a.folio == b.folio and not _distinct_payments(a, b))
+
+
+def _ambiguity(members: list[GroupItem]) -> str | None:
+    """Why the total of a group cannot be trusted without a review (Spanish), if so."""
+    payments = [m for m in members if m.doc_type in PAYMENT_TYPES]
+    if len(payments) > 1 and any(p.folio is None for p in payments):
+        return "falta un folio: revisa si es la misma boleta"
+    for a, b in combinations(payments, 2):
+        if not _same_payment(a, b):
+            continue
+        if _different_amounts(a, b):
+            return "mismo folio con montos distintos: revisa el monto"
+        if a.fecha and b.fecha and a.fecha != b.fecha:
+            return "mismo folio con fechas distintas: revisa si es la misma boleta"
+    return None
 
 
 def _payments_conflict(left: list[GroupItem], right: list[GroupItem]) -> bool:
@@ -150,7 +185,8 @@ def group_items(items: list[GroupItem]) -> list[Group]:
 
     Two components are not merged when that would mix different existing rendiciones,
     or two boletas of different services (different folios, or different dates when both
-    folios are missing): each boleta is its own claim, even within the same folder.
+    folios are missing): each boleta is its own claim, even within the same folder. A group
+    whose boletas may or may not be the same one gets a low confidence for the user to review.
     """
     by_id = {it.doc_id: it for it in items}
     uf = _UnionFind(list(by_id))
@@ -184,6 +220,10 @@ def group_items(items: list[GroupItem]) -> list[Group]:
         else:
             confidence = min(lk.confidence for lk in links)
             reasons = [lk.reason for lk in links]
+            ambiguity = _ambiguity(group_members)
+            if ambiguity:
+                confidence = min(confidence, AMBIGUOUS_CONFIDENCE)
+                reasons.append(ambiguity)
         existing_ids = [m.rendicion_id for m in group_members if m.rendicion_id is not None]
         groups.append(
             Group(
@@ -218,16 +258,12 @@ def summarize(items: list[GroupItem]) -> Summary:
 
     monto: int | None = None
     if payments:
-        seen: dict[str, int] = {}
-        loose = 0
-        for p in payments:
-            if p.monto is None:
+        counted: list[GroupItem] = []
+        for payment in sorted(payments, key=lambda p: p.provider_rut is None):
+            if payment.monto is None or any(_same_payment(payment, c) for c in counted):
                 continue
-            if p.folio:
-                seen[f"{p.provider_rut}:{p.folio}"] = p.monto
-            else:
-                loose += p.monto
-        total = sum(seen.values()) + loose
+            counted.append(payment)
+        total = sum(p.monto or 0 for p in counted)
         monto = total or None
     else:
         amounts = [i.monto for i in relevant if i.monto]

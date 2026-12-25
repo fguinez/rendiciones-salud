@@ -318,4 +318,6 @@ Los tests de navegador (`-m browser`) corren contra páginas locales que imitan 
   esas rendiciones quedan en `error` con el motivo.
 - El clasificador por reglas depende de la calidad del texto/OCR; revisa los datos antes de
   marcar una rendición como lista.
-- La agrupación es heurística; la confianza y el motivo se muestran en cada tarjeta.
+- La agrupación es heurística; la confianza y el motivo se muestran en cada tarjeta. Si a una
+  boleta le falta el folio, o dos copias del mismo folio tienen fechas o montos distintos, el grupo
+  queda con confianza baja: revisa el monto antes de marcarlo como listo.
