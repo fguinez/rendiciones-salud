@@ -80,6 +80,13 @@ function describeReport(report) {
   return parts.length ? parts.join(" · ") : "no había nada que enviar ni consultar";
 }
 
+function warnUncompared(warning, ids) {
+  if (!ids.length) return;
+  warning.append(" Sin enviar porque comparten la orden médica de un gasto ya enviado: ",
+    ...ids.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
+    ". Ábrelas y compáralas: salen en la próxima pasada.");
+}
+
 function renderPipeline(data) {
   const job = data.job;
   const running = job && job.state === "running";
@@ -115,17 +122,12 @@ function renderPipeline(data) {
     if (expired.length) {
       warning.append(`La sesión de ${expired.map(accountLabel).join(" y ")} expiró y no se pudo volver a iniciar. `,
         el("a", { href: "#cuentas" }, "Inicia sesión desde Cuentas"),
-        " y luego usa «Reintentar» en las rendiciones con error. ");
-    }
-    const uncompared = (job.report && job.report.uncompared) || [];
-    if (uncompared.length) {
-      warning.append("Sin enviar porque comparten la orden médica de un gasto ya enviado: ",
-        ...uncompared.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
-        ". Ábrelas y compáralas: salen en la próxima pasada.");
+        " y luego usa «Reintentar» en las rendiciones con error.");
     }
   } else {
     status.textContent = "";
   }
+  if (!running && !busyElsewhere) warnUncompared(warning, (job && job.report && job.report.uncompared) || []);
   return running || busyElsewhere;
 }
 
@@ -147,11 +149,15 @@ export async function loadPipeline() {
   if (active && !$("#view-rendiciones").hidden) pipelineTimer = setTimeout(loadPipeline, 2000);
 }
 
+function uncomparedNote() {
+  const ids = state.items.filter((r) => r.status !== "borrador" && pendingComparisons(r).length).map((r) => `#${r.id}`);
+  return ids.length ? el("p", {}, `Sin enviar hasta que las compares con otra: ${ids.join(", ")}.`) : null;
+}
+
 /** What a real pass would send: rendiciones with an account waiting to receive them. */
 function submitSummary() {
   const counts = queueCounts();
   const pending = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
-  const uncompared = pending.filter((r) => pendingComparisons(r).length).map((r) => `#${r.id}`);
   const total = pending.reduce((acc, r) => acc + (r.monto || 0), 0);
   const lines = shared.workflow.stages.flat()
     .map((key) => el("li", {}, el("strong", {}, accountLabel(key)), `: ${counts[key]?.por_enviar || 0} por enviar`));
@@ -159,7 +165,7 @@ function submitSummary() {
     el("p", { class: "dialog-lead" },
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
     el("ul", { class: "dialog-list" }, lines),
-    uncompared.length ? el("p", {}, `Sin enviar hasta que las compares con otra: ${uncompared.join(", ")}.`) : null,
+    uncomparedNote(),
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));
 }
 

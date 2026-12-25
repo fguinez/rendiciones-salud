@@ -377,6 +377,7 @@ function docsSection(r) {
     el("div", { class: "section-head" },
       el("h3", { id: "docs-title" }, `Documentos (${support.length})`),
       isEditable(r) && support.length ? el("span", { class: "muted small-print hide-narrow" }, "Arrastra uno a otra fila para moverlo") : null),
+    comparisonsBox(r, preview),
     support.length ? el("ul", { class: "doc-list" }, support.map((d) => docItem(r, d)))
       : el("p", { class: "muted" }, "Esta rendición no tiene documentos de respaldo."),
     receipts.length ? [el("h4", { class: "subhead" }, "Comprobantes de los portales"), el("ul", { class: "doc-list" }, receipts.map((d) => docItem(r, d)))] : null);
@@ -441,7 +442,7 @@ export function render() {
   keepFocus(() => {
     if (!r) { drawer.replaceChildren(loadingBody()); return; }
     drawer.replaceChildren(head(r), el("div", { class: "drawer-body" },
-      blockersBox(r), comparisonsBox(r, preview), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
+      blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
   });
   const body = drawer.querySelector(".drawer-body");
   if (body) body.scrollTop = scroll;

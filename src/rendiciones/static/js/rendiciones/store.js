@@ -34,6 +34,7 @@ let trailing = null;
 function load() {
   inflight = (async () => {
     try {
+      comparisons = await api("GET", "/api/comparisons");
       setItems(await api("GET", "/api/rendiciones"));
       state.loaded = true;
       state.loadError = null;
@@ -59,6 +60,7 @@ export function refresh() {
 /** Re-fetch one rendición (cheaper after editing a document). */
 export async function refreshOne(id) {
   try {
+    comparisons = await api("GET", "/api/comparisons");
     const fresh = await api("GET", `/api/rendiciones/${id}`);
     setItems(state.items.map((r) => (r.id === id ? fresh : r)));
   } catch (err) {
@@ -84,12 +86,9 @@ export function missingFields(r) {
   ].filter(Boolean);
 }
 
-/** Rendiciones it has to be compared with before it can be sent (same orden médica). */
-export const pendingComparisons = (r) => (r.comparisons || []).filter((c) => c.required && !c.confirmed).map((c) => c.rendicion_id);
-
 /** Why a rendición cannot move forward, most important first. */
 export function blockers(r) {
-  const out = pendingComparisons(r).map((id) => ({ level: "bad", text: `Falta compararla con #${id}: usan la misma orden médica` }));
+  const out = [];
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
@@ -105,6 +104,8 @@ export function blockers(r) {
       out.push({ level: "warn", text: doubtful.length === 1 ? "1 documento leído con dudas" : `${doubtful.length} documentos leídos con dudas` });
     }
   }
+  out.unshift(...pendingComparisons(r).map((id) => (
+    { level: "bad", text: `Falta compararla con #${id}, que usa la misma orden médica (en Documentos)` })));
   return out;
 }
 
@@ -118,7 +119,7 @@ function finished(r) {
 }
 
 export const VIEWS = [
-  { key: "atencion", label: "Requiere atención", short: "Atención", test: (r) => blockers(r).length > 0 && (r.status !== "lista" || pendingComparisons(r).length > 0) },
+  { key: "atencion", label: "Requiere atención", short: "Atención", test: (r) => blockers(r).length > 0 && r.status !== "lista" },
   { key: "borradores", label: "Borradores", short: "Borradores", test: (r) => r.status === "borrador" },
   { key: "listas", label: "Listas para enviar", short: "Listas", test: (r) => r.status === "lista" },
   { key: "curso", label: "En curso", short: "En curso", test: (r) => SENT.has(r.status) || (r.status.endsWith("_aprobada") && !finished(r)) },
@@ -259,3 +260,9 @@ export function syncFromUrl() {
   sessionQuery = location.hash;
   return changed;
 }
+
+let comparisons = {}; // rendición id -> the ones that use the same orden médica
+export const comparisonsOf = (r) => comparisons[r.id] || [];
+
+/** Rendiciones it has to be compared with before it can be sent. */
+export const pendingComparisons = (r) => comparisonsOf(r).filter((c) => c.required && !c.confirmed).map((c) => c.rendicion_id);

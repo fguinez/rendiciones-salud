@@ -3,7 +3,7 @@
 import { api, docLabel, el, fmtDate, fmtMoney, icon, tipoLabel } from "../core.js";
 import { announce, busy, toast } from "../feedback.js";
 import { isShared } from "./share.js";
-import { pendingComparisons, refresh } from "./store.js";
+import { comparisonsOf, pendingComparisons, refresh } from "./store.js";
 
 const PORTAL = { colmena: "Colmena", chubb: "Chubb" };
 
@@ -97,7 +97,7 @@ async function openCompareDialog(r, otherId, preview) {
 
 /** What is left to compare before sending ``r``, and what was already told apart. Null if nothing. */
 export function comparisonsBox(r, preview) {
-  const all = r.comparisons || [];
+  const all = comparisonsOf(r);
   if (!all.length) return null;
   const button = (c, label) => el("button", {
     class: c.confirmed ? "link-button" : "button small", type: "button", "data-focus-key": `compare-${r.id}-${c.rendicion_id}`,

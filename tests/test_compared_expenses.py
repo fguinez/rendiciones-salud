@@ -496,7 +496,8 @@ def test_api_compares_and_confirms(client: TestClient, tmp_path: Path) -> None:
 
     assert [s["rendicion_id"] for s in seen["sides"]] == [second, first]
     assert refused == [422, 409]
-    assert confirmed.json()["comparisons"] == [
+    assert confirmed.status_code == 200
+    assert client.get("/api/comparisons").json()[str(second)] == [
         {"rendicion_id": first, "confirmed": True, "required": False}
     ]
     assert client.get(url).json()["confirmed"]
