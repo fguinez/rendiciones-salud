@@ -373,6 +373,35 @@ def test_comparison_that_changed_is_shown_again(page: Page, app_url: str) -> Non
     expect(dialog.get_by_role("checkbox")).to_be_disabled()
 
 
+def test_context_menu_is_not_opening_the_file(page: Page, app_url: str) -> None:
+    """A right click on "Abrir" shows nothing, so the box stays disabled."""
+    _send_first(page, app_url)
+    dialog = _compare(page)
+
+    for link in dialog.get_by_role("link", name="Abrir").all():
+        link.click(button="right")
+
+    expect(dialog.get_by_role("status")).to_contain_text("otra.pdf (#2), boleta.pdf (#1)")
+    expect(dialog.get_by_role("checkbox")).to_be_disabled()
+
+
+def test_comparison_confirmed_in_another_tab_closes(page: Page, app_url: str) -> None:
+    """If it was changed and confirmed meanwhile, the dialog closes instead of going dead."""
+    _send_first(page, app_url)
+    dialog = _compare(page)
+    _open_files(page, dialog)
+    dialog.get_by_role("checkbox").check()
+    api = httpx.Client(base_url=app_url, headers={CSRF_HEADER: CSRF_VALUE})
+    api.patch("/api/rendiciones/2", json={"monto": 28000}).raise_for_status()
+    url = "/api/rendiciones/2/comparisons/1"
+    api.post(url, json={"token": api.get(url).json()["token"]}).raise_for_status()
+
+    dialog.get_by_role("button", name="Confirmar que son distintos").click()
+
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_text("Confirmaste que es un gasto distinto de")).to_be_visible()
+
+
 def _replace_boleta(app_url: str, rendicion_id: int, name: str, color: str) -> None:
     """Leave a HEIC photo as the only boleta of a rendición."""
     api = httpx.Client(base_url=app_url, headers={CSRF_HEADER: CSRF_VALUE})

@@ -584,6 +584,8 @@ OF_CHUBB = ("chubb_marcador", {"state": "final_click"})
         ([CLICK, CLICK, FIRST], "N1", 1),
         ([CLICK, CLEARED, CLICK, FIRST], "N1", 3),
         ([CLICK, CLEARED, FIRST], "N1", 1),
+        ([CLICK, FIRST, CLICK, FIRST, SECOND], "N2", 3),
+        ([CLICK, DONE, CLEARED, CLICK, DONE, SECOND], "N2", 1),
         ([CLICK, DONE, FIRST, CLICK], "", 4),
         ([CLICK, DONE, FIRST, CLICK], "N2", 1),
         ([OF_CHUBB, CLICK, FIRST], "N1", 2),

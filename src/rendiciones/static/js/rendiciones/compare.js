@@ -22,7 +22,8 @@ function facts(d) {
 function watchPreview(node, onSeen) {
   const shown = node.querySelector("img, iframe");
   const link = node.querySelector("a");
-  for (const type of ["click", "auxclick"]) link.addEventListener(type, onSeen);
+  link.addEventListener("click", onSeen);
+  link.addEventListener("auxclick", (e) => { if (e.button === 1) onSeen(); }); // not the context menu
   if (!shown || (shown.tagName === "IFRAME" && !navigator.pdfViewerEnabled)) return;
   shown.addEventListener("load", () => {
     const observer = new IntersectionObserver((entries) => {
@@ -122,6 +123,12 @@ async function openCompareDialog(r, otherId, preview) {
         if (err.status === 409) {
           confirm.checked = false;
           try { data = await api("GET", url); fill(); } catch { /* the message below already explains it */ }
+          if (data.confirmed) { // meanwhile, in another tab
+            await refresh();
+            close();
+            toast(`Ya estaba confirmado que #${r.id} y #${otherId} son gastos distintos`, "ok");
+            return;
+          }
         }
         error.textContent = err.message;
         error.scrollIntoView({ block: "nearest" });
