@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +25,7 @@ from rendiciones.automation.browser.files import (
     prepare_colmena,
 )
 from rendiciones.automation.browser.mappings import (
+    CHUBB_MAX_AGE_DAYS,
     SLOT_LABELS,
     ColmenaPrestacion,
     ColmenaSlot,
@@ -42,6 +43,7 @@ from rendiciones.recognition.text import load_image, pdf_pages
 logger = logging.getLogger(__name__)
 
 COLMENA, CHUBB = "colmena", "chubb"
+CLOSING_DAYS = timedelta(days=10)  # when to warn that Chubb's window is about to close
 
 _FIELD_NAMES = {
     "tipo_prestacion": "el tipo de prestación",
@@ -84,6 +86,7 @@ class Item:
     text: str
     target: Target
     unless_rejected: bool = False  # only holds until the portal shows a request as rejected
+    damaged: bool = False  # the document's file could not be prepared
 
 
 def checklist(
@@ -99,7 +102,7 @@ def checklist(
     if chubb:
         items += _chubb(rendicion, tmp_dir, today)
         items += _earlier(repo, rendicion, CHUBB)
-    broken = {i.target.document_id for i in items if i.level == Level.FALTA}
+    broken = {i.target.document_id for i in items if i.damaged}
     items += _unreadable([d for d in rendicion.support_documents if d.id not in broken])
     unique: dict[tuple[Level, str, Target], Item] = {}
     for item in items:  # e.g. a file missing on disk stops both portals: say it once
@@ -184,6 +187,15 @@ def _chubb(rendicion: RendicionView, tmp_dir: Path, today: date) -> Iterator[Ite
         except PortalError as exc:
             text = f"{exc}. No se enviará a Chubb: revisa que esté bien leída."
             yield Item(Level.FALTA, CHUBB, text, Target("field", field="fecha_atencion"))
+        else:
+            yield from _closing_window(rendicion.fecha_atencion, today)
+    if rendicion.tipo_prestacion == TipoPrestacion.LENTES and not any(
+        d.extraction.doc_type == DocType.ORDEN_MEDICA for d in docs
+    ):
+        text = "Chubb pide una orden médica para lentes, y ningún documento está marcado así."
+        if any(d.extraction.doc_type == DocType.RECETA for d in docs):
+            text += " Una receta sirve en Colmena, pero no en Chubb."
+        yield Item(Level.REVISA, CHUBB, text, DOCUMENTS)
     yield from _files(CHUBB, docs, tmp_dir)
     patients = patient_ruts(docs)
     if docs and len(patients) != 1:
@@ -197,6 +209,17 @@ def _chubb(rendicion: RendicionView, tmp_dir: Path, today: date) -> Iterator[Ite
         first = next((d for d in docs if not d.is_shared), docs[0])
         target = Target("document", document_id=first.id, field="patient_rut")
         yield Item(Level.REVISA, CHUBB, text, target)
+
+
+def _closing_window(fecha: date, today: date) -> Iterator[Item]:
+    """Chubb is only sent after Colmena approves, so its last days may not be enough."""
+    last = fecha + timedelta(days=CHUBB_MAX_AGE_DAYS)
+    if last - today <= CLOSING_DAYS:
+        text = (
+            f"Solo se puede enviar a Chubb hasta el {last:%d/%m/%Y}, y antes Colmena tiene que "
+            "aprobarla."
+        )
+        yield Item(Level.REVISA, CHUBB, text, Target("field", field="fecha_atencion"))
 
 
 # ----------------------------------------------------------------------------- files
@@ -217,19 +240,33 @@ def _files(portal: str, docs: Sequence[DocumentView], tmp_dir: Path) -> Iterator
         by_hand = doc.extraction.doc_type == DocType.COMPROBANTE_BONIFICACION
         level = Level.REVISA if by_hand else Level.FALTA
         text = _file_text(portal, doc)
-        yield Item(level, portal, text, Target("document", document_id=doc.id))
+        damaged = not _too_heavy(portal, doc)
+        yield Item(level, portal, text, Target("document", document_id=doc.id), damaged=damaged)
     if together and not found:
         error = _preparation_error(portal, docs, tmp_dir) or "Los archivos no se pudieron preparar"
         biggest = max(docs, key=lambda d: d.size)
         yield Item(Level.FALTA, portal, f"{error}.", Target("document", document_id=biggest.id))
 
 
+def _modified(path: Path) -> int | None:
+    """When the file last changed, or None if it is not on disk."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _too_heavy(portal: str, doc: DocumentView) -> bool:
+    """Whether a PDF, which cannot be recompressed, is over the limit on its own."""
+    return doc.mime == "application/pdf" and doc.size > _MAX_BYTES[portal]
+
+
 def _file_text(portal: str, doc: DocumentView) -> str:
     name, insurer = f"«{doc.original_name}»", portal.capitalize()
-    if not doc.path.is_file():
+    if _modified(doc.path) is None:
         return f"{name} no está en el disco. Vuelve a subir ese mismo archivo."
     limit = _MAX_BYTES[portal]
-    if doc.mime == "application/pdf" and doc.path.stat().st_size > limit:
+    if _too_heavy(portal, doc):
         scope = "para todos los archivos juntos" if portal == COLMENA else "por archivo"
         return (
             f"{name} pesa más de {limit // 1_000_000} MB, el máximo de {insurer} {scope}. "
@@ -240,26 +277,32 @@ def _file_text(portal: str, doc: DocumentView) -> str:
 
 def _preparation_error(portal: str, docs: Sequence[DocumentView], tmp_dir: Path) -> str | None:
     """Why the client could not prepare these files, or None if it can."""
-    if not all(d.path.is_file() for d in docs):
+    files = tuple((d.id, d.path, d.mime, _modified(d.path)) for d in docs)
+    if any(modified is None for *_, modified in files):
         return "Falta un archivo en el disco"
-    files = tuple((d.id, d.path, d.mime, d.path.stat().st_mtime_ns) for d in docs)
     try:
-        _prepare(portal, files, tmp_dir)
+        return _prepare(portal, files, tmp_dir)
     except Exception as exc:  # the pipeline also stops the send on any exception
-        return str(exc) if isinstance(exc, PortalError) else type(exc).__name__
-    return None
+        return type(exc).__name__
 
 
 @lru_cache(maxsize=256)
-def _prepare(portal: str, files: tuple[tuple[int, Path, str, int], ...], tmp_dir: Path) -> None:
-    """Remembers what can be prepared, as recompressing images is slow; failures are retried."""
+def _prepare(
+    portal: str, files: tuple[tuple[int, Path, str, int | None], ...], tmp_dir: Path
+) -> str | None:
+    """The client's refusal, if any. Remembered, as recompressing is slow; a crash is not."""
     with private_tmpdir(tmp_dir) as work:
-        _PREPARE[portal]([(i, path, mime) for i, path, mime, _ in files], work)
+        try:
+            _PREPARE[portal]([(i, path, mime) for i, path, mime, _ in files], work)
+        except PortalError as exc:
+            return str(exc)
+    return None
 
 
 def _unreadable(docs: Sequence[DocumentView]) -> Iterator[Item]:
     for doc in docs:
-        if doc.path.is_file() and not _opens(doc.path, doc.mime, doc.path.stat().st_mtime_ns):
+        modified = _modified(doc.path)
+        if modified is not None and not _opens(doc.path, doc.mime, modified):
             yield Item(
                 Level.REVISA,
                 None,

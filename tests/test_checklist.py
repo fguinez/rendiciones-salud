@@ -48,6 +48,18 @@ MB = 1_000_000
 STATES = (PortalState.PENDING, PortalState.APPROVED, PortalState.REJECTED)
 
 
+# The cards of docs/portals.md when Isapre already reimbursed; * is obligatorio.
+CHUBB_CARDS = ("*Bono o Bonificación", "Boleta o factura", "Derivación del médico", "Otros")
+CHUBB_LENTES_CARDS = (
+    "*Bono Isapre/Fonasa",
+    "*Orden Médica",
+    "*Detalle de cristales o marcos",
+    "Boleta",
+    "Otros",
+)
+NO_ORDER_FOR_LENTES = "Chubb pide una orden médica para lentes"
+
+
 class FormReachedError(Exception):
     """Everything the client checks on its own passed: the rest is up to the portal."""
 
@@ -83,8 +95,12 @@ def real_refusal(
         patch.setattr(client, "_confirm_bank_account", MagicMock(side_effect=FormReachedError))
     else:
         client = ChubbBrowserClient(session, service.repo, data_dir=data_dir, today=lambda: TODAY)
-        titles = ("Bono", "Boleta o factura", "Orden médica", "Receta", "Otros")
-        cards = [(ChubbCard(title, required=False), MagicMock()) for title in titles]
+        lentes = rendicion.tipo_prestacion == TipoPrestacion.LENTES
+        titles = CHUBB_LENTES_CARDS if lentes else CHUBB_CARDS
+        cards = [
+            (ChubbCard(title.strip("*"), required=title.startswith("*")), MagicMock())
+            for title in titles
+        ]
         patch.setattr(client, "_check_status", lambda _: StatusResult(state))
         patch.setattr(client, "_read_cards", lambda _: cards)
         patch.setattr(client, "_ready_to_send", MagicMock(side_effect=FormReachedError))
@@ -112,6 +128,8 @@ def disagreement(
     mine = [i for i in items if i.portal in (portal, None)]
     missing = [i for i in mine if i.level == Level.FALTA]
     always = any(not i.unless_rejected for i in missing)
+    # The form decides this one, so it is only to check, but the documented form refuses it.
+    always |= any(NO_ORDER_FOR_LENTES in i.text for i in mine)
     unless_rejected = any(i.unless_rejected for i in mine)
     never_sent = not service.repo.known_request_ids(portal) and rendicion.id == 99
     for state in STATES[:1] if never_sent else STATES:
@@ -194,7 +212,11 @@ def test_list_and_client_agree_on_every_mix_of_documents(
         docs = tuple(view(file, i, kind) for i, kind in enumerate(mix, 1))
         rendicion = replace(base, tipo_prestacion=tipo, documents=docs)
         items = listed(service, rendicion)
-        found += [disagreement(service, portal, rendicion, items) for portal in PORTALS]
+        found.append(disagreement(service, "colmena", rendicion, items))
+        # Nothing reaches Chubb's obligatory cards for lentes unless Colmena took it first.
+        stuck = any(i.level == Level.FALTA and i.portal == "colmena" for i in items)
+        if tipo != TipoPrestacion.LENTES or not stuck:
+            found.append(disagreement(service, "chubb", rendicion, items))
 
     assert [d for d in found if d] == []
 
@@ -403,6 +425,38 @@ def test_file_problems_name_the_file(
 
     assert path.name in line.text
     assert (line.level, line.target) == (level, Target("document", document_id=7))
+
+
+def test_unreadable_file_is_listed_once_and_never_hidden(
+    service: RendicionService, base: RendicionView, tmp_path: Path
+) -> None:
+    """The heaviest file may also be locked, and a damaged one needs a single line."""
+    locked = pdf(tmp_path / "clave.pdf", password="demo")
+    locked.write_bytes(locked.read_bytes().ljust(4 * MB, b"\0"))
+    docs = (
+        view(locked, 1, DocType.BOLETA_ELECTRONICA),
+        view(pdf(tmp_path / "otro.pdf", 2 * MB), 2, DocType.BOLETA_ELECTRONICA),
+        view(FILES["broken-heic"](tmp_path), 3, DocType.COMPROBANTE_BONIFICACION),
+    )
+    lab = replace(base, tipo_prestacion=TipoPrestacion.EXAMENES_LABORATORIO, documents=docs)
+
+    texts = [i.text for i in listed(service, lab)]
+
+    assert sum("suman" in t for t in texts) == 1
+    assert sum("«clave.pdf» no se pudo leer" in t for t in texts) == 1
+    assert sum("«roto.heic»" in t for t in texts) == 1
+
+
+@pytest.mark.parametrize(("days", "warned"), [(49, False), (50, True), (60, True), (61, False)])
+def test_closing_window_of_chubb_is_to_check(
+    service: RendicionService, base: RendicionView, days: int, warned: bool
+) -> None:
+    """Colmena has to approve first, so the last days are pointed out."""
+    items = listed(service, replace(base, fecha_atencion=TODAY - timedelta(days=days)))
+
+    lines = [i for i in items if "Solo se puede enviar a Chubb hasta el" in i.text]
+
+    assert [i.level for i in lines] == [Level.REVISA] * warned
 
 
 def test_heavy_total_without_a_heavy_file(

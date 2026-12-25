@@ -23,13 +23,17 @@ async function load(id) {
   asked.done = true;
   const box = document.getElementById(BOX);
   const r = state.byId.get(id);
-  if (box && r) keepFocus(() => box.replaceWith(content(r)));
+  if (!box || !r) return;
+  const hadFocus = box.contains(document.activeElement);
+  keepFocus(() => box.replaceWith(content(r)));
+  // The focused line may be solved: stay in the panel.
+  if (hadFocus && document.activeElement === document.body) document.querySelector("#panel-title")?.focus({ preventScroll: true });
 }
 
 function line(r, { level, text, target }) {
   const tone = level === "falta" || level === "bad" ? "bad" : "warn";
   return el("li", { class: tone }, icon("alert"), target
-    ? el("button", { class: "link-button", type: "button", "data-focus-key": `check-${text}`, onclick: () => goTo(r, target) }, text)
+    ? el("button", { class: "link-button", type: "button", "data-focus-key": `check-${target.document_id ?? ""}-${text}`, onclick: () => goTo(r, target) }, text)
     : el("span", {}, text));
 }
 
@@ -41,7 +45,7 @@ function group(title, r, items) {
 function content(r) {
   const { items, error, done } = shown;
   const attrs = { id: BOX, role: "group", "aria-label": LABEL, "aria-busy": done ? null : "true" };
-  if (!items && !error) return el("div", { ...attrs, class: "callout" }, el("span", {}, "Revisando qué falta…"));
+  if (!error && !(done || items?.length)) return el("div", { ...attrs, class: "callout" }, el("span", {}, "Revisando qué falta…"));
   // The server already covers some of the blockers of the list.
   const all = [...(items || []), ...blockers(r).filter((b) => error || !b.checked)];
   const stops = (i) => i.level === "falta" || i.level === "bad";
