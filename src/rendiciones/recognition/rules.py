@@ -151,7 +151,10 @@ AMOUNT_RE = re.compile(
 BARE_AMOUNT_RE = re.compile(
     rf"(?<![\d.,])(?<![^A-Z][ODQILSBZ])({_GROUPED})(?![\d.,]|\s?-|{_CUT_SHORT})"
 )
-PLAIN_TOTAL_RE = re.compile(r"(?:TOTAL|HONORARIOS)\s*:?\s*(\d{4,7})\s*$")
+# Digits without separators could be any number, so the line must be just the total.
+PLAIN_TOTAL_RE = re.compile(
+    r"^\W*(?:MONTO\s+)?TOTAL(?:\s+(?:DE\s+)?HONORARIOS?)?\s*:?\s*(\d{4,7})\s*$"
+)
 MONEY_START_RE = re.compile(r"\$\s*:?\s*(?:\d|[ODQILSBZ][\dO.,])")
 UNREADABLE_TOTAL_RE = re.compile(
     r"(?:TOTAL|HONORARIOS|A PAGAR)\W{0,3}(?=\S*\d)[\dODQILSBZ]{1,4}(?:[., ][\dOILSB]{3})+"
@@ -172,8 +175,8 @@ _FOLIO_NUMBER = (
 # Health words only extend a title on its own line: below it they start another field.
 _TITLE_WORDS = (
     r"(?:[\s()]*(?:DE|Y|O|NO|VENTAS?|SERVICIOS?|HONORARIOS?|PRESTACION|ELECTRONIC[AO]S?|"
-    r"AFECT[AO]S?|EXENT[AO]S?|AL?|IVA|TERCEROS|PROFESIONALES|BOLETA|FACTURA)"
-    r"|[ ()]*(?:MEDIC[AO]S?|ATENCION|CLINICAS?)){0,12}[\s():|,./•-]*"
+    r"AFECT[AO]S?|EXENT[AO]S?|AL?|IVA|TERCEROS|PROFESIONALES|BOLETA)"
+    r"|[ ()]*(?:FACTURA|MEDIC[AO]S?|ATENCION|CLINICAS?)){0,12}[\s():|,./•-]*"
 )
 # A number tied to the document's own label: "FOLIO 1", "BOLETA ELECTRONICA N° 1", "N° BOLETA 1".
 LABELLED_FOLIO_RE = re.compile(
@@ -188,6 +191,8 @@ OTHER_DOCUMENT_HINT = re.compile(
 )
 # Last resort: any "N° <digits>", accepted only where ``_is_document_number`` says so.
 NUMBER_RE = re.compile(rf"(?<![A-Z]){_NUMBER_MARK}\s*:?\s*{_FOLIO_NUMBER}")
+# Any "N°", even cut or followed by text: it only casts doubt on another number.
+RIVAL_RE = re.compile(rf"(?<![A-Z]){_NUMBER_MARK}\s*:?\s*(\d+)")
 OWN_NUMBER_LABEL = re.compile(r"(?<![A-Z])(?:DOCUMENTO|TICKET)\s*:?\s*$")
 OTHER_NUMBER_LABEL = re.compile(
     r"(?<![A-Z])(?:PRESUPUESTO|PROGRAMA|COTIZACION|ORDEN|RECETA|INFORME|BONO|EXAMEN|"
@@ -219,7 +224,7 @@ _FECHA = r"(?<![A-Z])(?<!PROXIMA )(?<!PROX\. )(?<!PROX )(?<!NUEVA )(?<!SIGUIENTE
 ATENCION_DATE_LABEL = re.compile(rf"{_FECHA}\s+(?:(?:Y|/|HORA|DEL?|LA)\s+)*(?:ATENCION|PRESTACION)")
 NOT_CLAIMED_RE = re.compile(
     r"(?<![A-Z])(?:PROX|NUEVA|SIGUIENTE|FUTURA|ULTIMA|ANTERIOR|PREVIA|PRIMERA|OTRA|"
-    r"SOLICIT|VENC|VCTO|VTO|PAGAR|HASTA|NACIM|NAC(?![A-Z])|CONTROL|CITA|"
+    r"SOLICIT(?!ANTE)|VENC|VCTO|VTO|PAGAR|HASTA|NACIM|NAC(?![A-Z])|CONTROL|CITA|"
     r"AGEND|RESERV)"
 )
 ATENCION_QUALIFIER = re.compile(
@@ -241,7 +246,7 @@ UNRELATED_DATE_RE = re.compile(
 SUBTOTAL_RE = re.compile(r"(?<![A-Z])S(?:UB)?[\s.-]*TOTAL(?:ES)?")
 # Not a table header ("PRECIO DESCUENTO TOTAL"), whose amounts are on the next line.
 DISCOUNT_TOTAL_RE = re.compile(
-    r"(?:TOTAL(?:ES)?\s+(?:DE\s+)?DESCUENTOS?|DESCUENTOS?\s+TOTAL(?:ES)?)(?=.*\d)"
+    r"(?:TOTAL(?:ES)?\s+(?:DE\s+)?DESCUENTOS?|^\W*DESCUENTOS?\s+TOTAL(?:ES)?)(?=.*\d)"
 )
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 HONORARIOS_TOTAL_LABEL = re.compile(r"TOTAL\s+(?:DE\s+)?HONORARIOS?")
@@ -452,7 +457,8 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         amounts = _line_amounts(line, labelled)
         digits = None if amounts else PLAIN_TOTAL_RE.search(line)
         if digits:
-            (honorarios if is_honorarios else plain).append(int(digits.group(1)))
+            if is_honorarios or not is_boleta:
+                (honorarios if is_honorarios else plain).append(int(digits.group(1)))
             continue
         broken = _has_unreadable_amount(line)
         if not amounts and not broken and labelled and not net and not (is_bonif and is_total):
@@ -561,8 +567,8 @@ def extract_folio(norm: str, doc_type: DocType) -> str | None:
     first = candidates[0]
     if is_payment and labelled:
         title = PAYMENT_TITLE_RE.search(norm)
-        start = title.end() if title else len(norm)
-        rivals = [m for m in NUMBER_RE.finditer(norm, start, first.start()) if m not in labelled]
+        has_own_title = title is not None and title.end() <= first.start()
+        rivals = RIVAL_RE.finditer(norm, 0, first.start()) if has_own_title else ()
         if any(_folio_of(m) != _folio_of(first) and _may_be_own(norm, m) for m in rivals):
             return None
     return _folio_of(first)
