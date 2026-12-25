@@ -137,9 +137,11 @@ function editorNode(key, stageIndex) {
         disabled: first && alone }, arrow("←"), () => shift(key, -1)),
       tool("right", { title: "Mover a la etapa siguiente", "aria-label": `Mover ${spec.label} después`,
         disabled: last && alone }, arrow("→"), () => shift(key, 1)),
-      tool("remove", { title: "Sacar del flujo" }, "Quitar", () => setStages(without(key))));
+      tool("remove", { title: "Sacar del flujo", "aria-label": `Quitar ${spec.label}` }, "Quitar",
+        () => setStages(without(key))));
   } else {
-    tools.append(tool("add", { class: "button compact secondary" }, "Agregar al final",
+    tools.append(tool("add", { class: "button compact secondary",
+      "aria-label": `Agregar al final ${spec.label}` }, "Agregar al final",
       () => insertStage(key, editor.stages.length)));
   }
   node.append(tools);
