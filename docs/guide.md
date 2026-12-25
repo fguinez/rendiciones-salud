@@ -192,7 +192,7 @@ confirma solo si son gastos distintos. También puedes compararlas antes de envi
   varias páginas y puede traer más de una boleta. Son pistas: que no haya ninguna no prueba que
   los gastos sean distintos. El texto de una foto no se busca, así que míralas con cuidado.
 - La confirmación vale para esas dos rendiciones, ese portal y esos documentos. Se anula si en
-  cualquiera de las dos cambia un documento, folio, fecha, monto o prestador. Para Chubb se compara
+  cualquiera de las dos cambia un documento, folio, fecha, monto, prestador o tipo. Para Chubb se compara
   de nuevo, porque recibe además los comprobantes de Colmena.
 - La pasada automática y la consola piden lo mismo: `run-pipeline` informa cuáles quedaron por
   comparar (`uncompared`) y no las envía.

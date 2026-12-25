@@ -59,7 +59,7 @@ class Side:
             ]
             for d in self.documents
         )
-        return [r.id, str(r.fecha_atencion), r.monto, documents]
+        return [r.id, r.tipo_prestacion, str(r.fecha_atencion), r.monto, documents]
 
 
 @dataclass(frozen=True)

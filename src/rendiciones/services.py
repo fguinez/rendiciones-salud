@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from rendiciones.config import Settings, prepare_data_dir
-from rendiciones.db import Repository
+from rendiciones.db import NotFoundError, Repository
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -275,15 +275,17 @@ class RendicionService:
         peers = {rid for d in rendicion.documents if d.is_shared for rid in d.used_in}
         if portal is None or not peers:
             return []
-        pending = {
-            rid
-            for earlier in self.repo.earlier_requests(portal, rendicion)
-            for rid in earlier.to_compare
-        }
-        return [
-            Comparison(rid, self.repo.pair(portal, rendicion.id, rid).confirmed, rid in pending)
-            for rid in sorted((peers | pending) - {rendicion.id})
-        ]
+        requests = self.repo.earlier_requests(portal, rendicion)
+        pending = {rid for earlier in requests for rid in earlier.to_compare}
+        useless = {e.rendicion_id for e in requests if not e.to_compare}
+        found = []
+        for rid in sorted((peers | pending) - useless - {rendicion.id}):
+            try:
+                pair = self.repo.pair(portal, rendicion.id, rid)
+            except NotFoundError:  # deleted meanwhile
+                continue
+            found.append(Comparison(rid, pair.confirmed, rid in pending))
+        return found
 
     def pair(self, rendicion_id: int, other_id: int) -> tuple[Pair, list[str]]:
         """Both rendiciones side by side, with what suggests that they are the same expense."""

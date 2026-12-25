@@ -842,6 +842,7 @@ def test_colmena_boleta_with_the_order_of_a_live_request(
     assert len(portals.state.posted("reembolso-web/solicitud")) == int(compared)
     status = Status.COLMENA_ENVIADA if compared else Status.LISTA
     assert service.repo.get_rendicion(other.id).status == status
+    assert list(service.settings.data_dir.rglob("*error*.png")) == []
 
 
 def test_colmena_earlier_own_request_still_blocks_after_a_forced_resend(

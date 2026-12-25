@@ -5,6 +5,7 @@ import { toast } from "../feedback.js";
 import { deleteRendiciones, mergeInto, moveDocs, readiness, setStatus } from "./actions.js";
 import { drag } from "./dnd.js";
 import { isShared } from "./share.js";
+import { pendingComparisons } from "./store.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
   blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, providerOf, refresh, setQuery, state, subscribe,
@@ -77,6 +78,9 @@ function row(r) {
       issues.length > 1 ? ` +${issues.length - 1}` : ""));
   }
   if (prov) sub.push(el("span", { class: "prov" }, prov));
+  if (r.status === "lista" && pendingComparisons(r).length) {
+    sub.unshift(el("span", { class: "issue bad" }, icon("alert"), `Falta compararla con #${pendingComparisons(r).join(", #")}`));
+  }
 
   const check = el("input", {
     type: "checkbox", "aria-label": `Seleccionar rendición #${r.id}`, "data-focus-key": `check-${r.id}`, checked: selected,

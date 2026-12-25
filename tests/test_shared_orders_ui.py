@@ -317,6 +317,25 @@ def test_expenses_are_compared_with_the_keyboard(page: Page, app_url: str) -> No
     expect(page.get_by_role("button", name="#1", exact=True)).to_be_focused()
 
 
+def test_pending_comparison_needs_attention_and_survives_errors(page: Page, app_url: str) -> None:
+    """A ``lista`` that waits is in "Requiere atención", and the list loads without comparisons."""
+    _send_first(page, app_url)
+    httpx.post(
+        f"{app_url}/api/rendiciones/2/status",
+        json={"status": "lista"},
+        headers={CSRF_HEADER: CSRF_VALUE},
+    ).raise_for_status()
+
+    page.goto(f"{app_url}/#rendiciones?view=atencion")
+    page.reload()
+
+    expect(page.locator('li.row[data-id="2"]')).to_contain_text("Falta compararla con #1")
+    page.route("**/api/comparisons", lambda route: route.fulfill(status=404, json={}))
+    page.goto(f"{app_url}/#rendiciones?view=todas")
+    page.reload()
+    expect(page.locator("li.row")).to_have_count(2)
+
+
 def test_comparison_that_changed_is_shown_again(page: Page, app_url: str) -> None:
     """If a value changes while the person looks, it is not confirmed and the new one appears."""
     _send_first(page, app_url)

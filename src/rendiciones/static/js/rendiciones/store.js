@@ -34,7 +34,7 @@ let trailing = null;
 function load() {
   inflight = (async () => {
     try {
-      comparisons = await api("GET", "/api/comparisons");
+      await loadComparisons();
       setItems(await api("GET", "/api/rendiciones"));
       state.loaded = true;
       state.loadError = null;
@@ -60,7 +60,7 @@ export function refresh() {
 /** Re-fetch one rendición (cheaper after editing a document). */
 export async function refreshOne(id) {
   try {
-    comparisons = await api("GET", "/api/comparisons");
+    await loadComparisons();
     const fresh = await api("GET", `/api/rendiciones/${id}`);
     setItems(state.items.map((r) => (r.id === id ? fresh : r)));
   } catch (err) {
@@ -262,7 +262,15 @@ export function syncFromUrl() {
 }
 
 let comparisons = {}; // rendición id -> the ones that use the same orden médica
+async function loadComparisons() {
+  try { comparisons = await api("GET", "/api/comparisons"); } catch { /* the list still loads; the guard decides anyway */ }
+}
+
 export const comparisonsOf = (r) => comparisons[r.id] || [];
 
 /** Rendiciones it has to be compared with before it can be sent. */
 export const pendingComparisons = (r) => comparisonsOf(r).filter((c) => c.required && !c.confirmed).map((c) => c.rendicion_id);
+
+// A ``lista`` that waits for a person needs attention too.
+const attention = VIEWS[0].test;
+VIEWS[0].test = (r) => attention(r) || pendingComparisons(r).length > 0;

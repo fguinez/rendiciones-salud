@@ -15,9 +15,10 @@ function facts(d) {
     el("dt", {}, "Prestador"), el("dd", {}, d.provider_name || "—"));
 }
 
-function sideColumn(side, preview) {
-  const own = side.documents.filter((d) => !isShared(d));
-  const orders = side.documents.filter(isShared);
+function sideColumn(side, ids, preview) {
+  const common = (d) => isShared(d) && ids.every((id) => d.used_in.includes(id));
+  const own = side.documents.filter((d) => !common(d));
+  const orders = side.documents.filter(common);
   const id = `compare-${side.rendicion_id}`;
   return el("section", { class: "compare-side", "aria-labelledby": id },
     el("h3", { id }, `#${side.rendicion_id} · ${tipoLabel(side.tipo_prestacion) || "Sin tipo"}`),
@@ -48,7 +49,7 @@ async function openCompareDialog(r, otherId, preview) {
     data.warnings.length ? el("div", { class: "callout warn", role: "group", "aria-label": "Por qué podrían ser el mismo gasto" },
       el("p", { class: "callout-title" }, "Podrían ser el mismo gasto"),
       el("ul", {}, data.warnings.map((text) => el("li", { class: "warn" }, icon("alert"), el("span", {}, text))))) : "",
-    el("div", { class: "compare-sides" }, data.sides.map((side) => sideColumn(side, preview))));
+    el("div", { class: "compare-sides" }, data.sides.map((side) => sideColumn(side, [r.id, otherId], preview))));
   const close = () => {
     dialog.close();
     dialog.remove();
@@ -106,7 +107,7 @@ export function comparisonsBox(r, preview) {
   const open = all.filter((c) => !c.confirmed);
   const done = all.filter((c) => c.confirmed);
   const text = pendingComparisons(r).length
-    ? "No se envía hasta que confirmes que es un gasto distinto de otro ya enviado con la misma orden médica."
+    ? "No se envía hasta que confirmes que es un gasto distinto de otro ya enviado con la misma orden médica, salvo que el portal lo haya rechazado."
     : "Usa la misma orden médica que otra rendición. Cuando una se envíe, la otra espera a que confirmes que son gastos distintos.";
   return el("div", { class: "callout info compare-box", role: "group", "aria-label": "Comparar gastos" },
     open.length ? [el("p", {}, text), el("div", { class: "compare-buttons" }, open.map((c) => button(c, `Comparar con #${c.rendicion_id}`)))] : null,
