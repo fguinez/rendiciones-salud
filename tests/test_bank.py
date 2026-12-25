@@ -5,6 +5,7 @@ All cartola rows are synthetic (fake account numbers, ids and amounts).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pytest_mock import MockerFixture
 
+from rendiciones.automation.base import PortalState, StatusResult
 from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.bank import BankError, BankMovement
 from rendiciones.bank import cartola as ct
@@ -29,6 +31,7 @@ from rendiciones.bank.settings import (
     BankSettingsStore,
     validate,
 )
+from rendiciones.domain import Status
 from rendiciones.services import RendicionService
 from rendiciones.workflow import Workflow, check, progress
 
@@ -294,15 +297,19 @@ def test_abono_nodes_need_the_insurer_before(stages: list[list[str]], problem: s
 
 
 def run(
-    service: RendicionService, bank: FakeBankClient, workflow: Workflow = FULL_FLOW
+    service: RendicionService,
+    bank: FakeBankClient,
+    workflow: Workflow = FULL_FLOW,
+    chubb_status: Callable[[str], StatusResult] | None = None,
+    colmena: FakeColmenaClient | None = None,
 ) -> dict[str, list[Any]]:
-    """One pipeline pass with fake portals approving 70% of the amount."""
+    """One pipeline pass with fake portals approving 70% of the amount by default."""
     from rendiciones.pipeline import Pipeline
 
     pipeline = Pipeline(
         service,
-        FakeColmenaClient(),
-        FakePortalClient("chubb"),
+        colmena or FakeColmenaClient(),
+        FakePortalClient("chubb", decide=chubb_status),
         workflow=workflow,
         bank=bank,
         bank_settings=BankSettings(),
@@ -373,6 +380,66 @@ def test_pipeline_marks_overdue_abono(
 
     assert report["abonos_missing"] == [lista_rendicion]
     assert node_states(service, lista_rendicion)["abono_chubb"] == "No llegó"
+
+
+def test_old_abono_is_found_when_a_newer_one_is_checked_first(
+    service: RendicionService,
+    lista_rendicion: int,
+    ingest: Callable[..., int],
+    mocker: MockerFixture,
+) -> None:
+    """The single cartola read covers the oldest transfer any abono node waits for."""
+    clock = mocker.patch(
+        "rendiciones.pipeline.utcnow", return_value=datetime.now(UTC) - timedelta(days=45)
+    )
+    colmena_paid = movement(16800, TODAY - timedelta(days=44), COLMENA_GLOSA, "c")
+    colmena = FakeColmenaClient()
+    run(service, FakeBankClient([colmena_paid]), colmena=colmena)
+    clock.return_value = datetime.now(UTC) - timedelta(days=5)
+    ingest("boleta_honorarios", batch="b2")
+    newer = service.group_pending("b2").created[0]
+    service.set_status(newer, Status.LISTA)
+    chubb_paid = movement(16800, TODAY - timedelta(days=40), CHUBB_GLOSA, "h")
+    bank = FakeBankClient([colmena_paid, chubb_paid])
+
+    report = run(service, bank, colmena=colmena)
+
+    assert report["errors"] == []
+    assert report["abonos_confirmed"] == [lista_rendicion]
+    assert report["abonos_missing"] == []
+    assert bank.reads == 1
+
+
+def test_abono_approved_after_the_cartola_was_read(
+    service: RendicionService,
+    lista_rendicion: int,
+    ingest: Callable[..., int],
+    mocker: MockerFixture,
+) -> None:
+    """The read also covers requests the insurer only approves later in the same pass."""
+    flow = Workflow(stages=(("colmena",), ("abono_colmena",), ("chubb",), ("abono_chubb",)))
+    clock = mocker.patch(
+        "rendiciones.pipeline.utcnow", return_value=datetime.now(UTC) - timedelta(days=45)
+    )
+    colmena_paid = movement(16800, TODAY - timedelta(days=44), COLMENA_GLOSA, "c")
+    colmena = FakeColmenaClient()
+    pending, approved = (
+        StatusResult(PortalState.PENDING),
+        StatusResult(PortalState.APPROVED, monto=5000),
+    )
+    run(service, FakeBankClient([colmena_paid]), flow, lambda _: pending, colmena)
+    clock.return_value = datetime.now(UTC)
+    ingest("boleta_honorarios", batch="b2")
+    newer = service.group_pending("b2").created[0]
+    service.set_status(newer, Status.LISTA)
+    chubb_paid = movement(5000, TODAY - timedelta(days=1), CHUBB_GLOSA, "h")
+    bank = FakeBankClient([colmena_paid, chubb_paid])
+
+    report = run(service, bank, flow, lambda _: approved, colmena)
+
+    assert report["errors"] == []
+    assert report["abonos_confirmed"] == [lista_rendicion]
+    assert bank.reads == 1
 
 
 def test_bank_failure_is_reported_not_fatal(
