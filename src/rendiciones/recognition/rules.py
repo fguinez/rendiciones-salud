@@ -145,7 +145,7 @@ _CUT_SHORT = r"\d|[.,]\d|[.,]?[ODQILSBZ][\dODQILSBZ]*(?![A-Z])"
 _THREE_DIGITS = r"(?=[A-Z]*\d|OOO)[\dA-Z]{3}(?![\dA-Z])"
 AMOUNT_RE = re.compile(
     rf"\$\s*:?\s*((?:{_GROUPED})(?! 000\b)|\d{{1,3}}(?: \d{{3}})+(?=\W*(?:$|\$))|\d{{4,}}"
-    rf"|\d{{1,3}}(?![.,]\d| ?[.,'-]? ?{_THREE_DIGITS}| \d{{1,3}}[.,]))"
+    rf"|\d{{1,3}}(?![.,]\d| ?[.,'*-]? ?{_THREE_DIGITS}| \d{{1,3}}[.,]))"
     rf"(?:[.,]\d{{1,2}}(?!\d))?(?!{_CUT_SHORT})"
 )
 BARE_AMOUNT_RE = re.compile(
@@ -154,7 +154,8 @@ BARE_AMOUNT_RE = re.compile(
 PLAIN_TOTAL_RE = re.compile(r"(?:TOTAL|HONORARIOS)\s*:?\s*(\d{4,7})\s*$")
 MONEY_START_RE = re.compile(r"\$\s*:?\s*(?:\d|[ODQILSBZ][\dO.,])")
 UNREADABLE_TOTAL_RE = re.compile(
-    r"TOTAL\W{0,3}\d[\dOILSB]{0,2}(?:[., ][\dOILSB]{3})+(?![\w.,-]|\s-)"
+    r"(?:TOTAL|HONORARIOS|A PAGAR)\W{0,3}(?=\S*\d)[\dODQILSBZ]{1,4}(?:[., ][\dOILSB]{3})+"
+    r"(?![\w.,-]|\s-)"
 )
 # "N°", "Nº" (NFKD turns it into "NO"), "Nro.", "Número".
 _NUMBER_MARK = r"(?:N\s?[°O]|NRO|NUMERO)\s*\.?"
@@ -162,7 +163,7 @@ _NUMBER_MARK = r"(?:N\s?[°O]|NRO|NUMERO)\s*\.?"
 _FOLIO_NUMBER = (
     r"(\d{1,3}(?:\.\d{3})+|\d{1,12})"
     # An OCR letter or gap inside the number would cut it: 45O1, 45.O1, 45 01, 45-01.
-    r"(?![\dA-Z_]|[.,][\dA-Z]|[ -][A-Z]\d| ?[.,-] ?\d{2}(?![\d/-])| \d\s*(?:\n|$)"
+    r"(?![\dA-Z_]|[.,][\dA-Z]|[ -][A-Z]\d| ?[.,-] ?\d{2}(?![\d/.-]| DE )| \d\s*(?:\n|$)"
     r"| (?=[A-Z]?\d)[\dOILS]{2,3}(?![\w/.:-]| DE ))"
     r"(?!(?<=\d{3}[\d.]\d{3})\s?-\s?[\dK]\b)"
     r"(?!(?<!\d{3})[/-]\d{1,2}[/-]|-\d{2}-\d{2}\b)"
@@ -192,6 +193,10 @@ OTHER_NUMBER_LABEL = re.compile(
     r"(?<![A-Z])(?:PRESUPUESTO|PROGRAMA|COTIZACION|ORDEN|RECETA|INFORME|BONO|EXAMEN|"
     r"MEDIC[AO]|ATENCION|BONIFICACION|COMPROBANTE|RECIBO|CAJA)\s*:?\s*$"
 )
+OTHER_NUMBER_HEADING = re.compile(
+    r"\W*(?:PRESUPUESTO|PROGRAMA|COTIZACION|ORDEN|RECETA|INFORME|BONO|EXAMEN|COMPROBANTE|RECIBO|"
+    r"CAJA)(?![A-Z])\D*$"
+)
 IDENTITY_HINT = re.compile(r"IDENTI|CEDULA|(?<![A-Z])RUT(?![A-Z])")
 AFTER_RUT_OR_DATE_RE = re.compile(r"(?:-\s?[\dK]|[/-]\d{2,4})\s*$")
 AFTER_NUMBER_RE = re.compile(
@@ -213,7 +218,8 @@ PROVIDER_LABEL_RE = re.compile(
 _FECHA = r"(?<![A-Z])(?<!PROXIMA )(?<!PROX\. )(?<!PROX )(?<!NUEVA )(?<!SIGUIENTE )FECHA(?![A-Z])"
 ATENCION_DATE_LABEL = re.compile(rf"{_FECHA}\s+(?:(?:Y|/|HORA|DEL?|LA)\s+)*(?:ATENCION|PRESTACION)")
 NOT_CLAIMED_RE = re.compile(
-    r"(?<![A-Z])(?:PROX|NUEVA|SIGUIENTE|FUTURA|ULTIMA|VENC|VCTO|VTO|PAGAR|HASTA|NAC|CONTROL|CITA|"
+    r"(?<![A-Z])(?:PROX|NUEVA|SIGUIENTE|FUTURA|ULTIMA|ANTERIOR|PREVIA|PRIMERA|OTRA|"
+    r"SOLICIT|VENC|VCTO|VTO|PAGAR|HASTA|NACIM|NAC(?![A-Z])|CONTROL|CITA|"
     r"AGEND|RESERV)"
 )
 ATENCION_QUALIFIER = re.compile(
@@ -229,13 +235,14 @@ TIME_OR_FILLER_RE = re.compile(
 FECHA_CELL_RE = re.compile(rf"(?={_FECHA})")
 UNRELATED_DATE_RE = re.compile(
     r"^(?:(?!\d{1,4}[/.-]\d|\d+ DE ).)*?"
-    r"(?<![A-Z])(?:RES(?![A-Z])|RESOL|RESERV|IMPRES|NACI|NAC(?![A-Z])|VENC|"
+    r"(?<![A-Z])(?:RES(?![A-Z])|RESOL|RESERV|IMPRES|NACIM|NAC(?![A-Z])|VENC|"
     r"VALID|PROX|PAGAR|HASTA|CONTROL|CITA|AGEND|VCTO|VTO|F\.? ?N\.|VIGENCIA|RETIRO|ENTREGA)"
 )
 SUBTOTAL_RE = re.compile(r"(?<![A-Z])S(?:UB)?[\s.-]*TOTAL(?:ES)?")
-DISCOUNT_TOTAL_RE = re.compile(r"TOTAL(?:ES)?\s+(?:DE\s+)?DESCUENTOS?|DESCUENTOS?\s+TOTAL(?:ES)?")
-NOT_CHARGED_RE = re.compile(r"DESCUENTO|VUELTO")
-TENDERED_RE = re.compile(r"(?:MONTO|VALOR)\s+(?:PAGADO|RECIBIDO)|EFECTIVO")
+# Not a table header ("PRECIO DESCUENTO TOTAL"), whose amounts are on the next line.
+DISCOUNT_TOTAL_RE = re.compile(
+    r"(?:TOTAL(?:ES)?\s+(?:DE\s+)?DESCUENTOS?|DESCUENTOS?\s+TOTAL(?:ES)?)(?=.*\d)"
+)
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 HONORARIOS_TOTAL_LABEL = re.compile(r"TOTAL\s+(?:DE\s+)?HONORARIOS?")
 NET_LABELS = re.compile(r"RETEN|IMPTO|IMPUESTO|\bLIQUIDO\b")
@@ -320,9 +327,10 @@ def _is_table_header(line: str, label_start: int, rest: str) -> bool:
     return is_header and not NOT_CLAIMED_RE.search(rest)
 
 
-def _atencion_dates(lines: list[str]) -> list[date]:
-    """Dates right after a plain "fecha de atención" label, or alone on the row below it."""
+def _atencion_dates(lines: list[str]) -> tuple[list[date], list[date]]:
+    """Dates of a plain "fecha de atención" label, and those with unknown words in between."""
     found: list[date] = []
+    doubtful: list[date] = []
     for i, line in enumerate(lines):
         match = ATENCION_DATE_LABEL.search(line)
         if not match:
@@ -346,9 +354,12 @@ def _atencion_dates(lines: list[str]) -> list[date]:
                 found.append(below[empty.index(position)])
         elif i + 1 < len(lines) and _is_table_header(line, match.start(), rest):
             below = find_dates(lines[i + 1])
-            if len(below) == 1 and ANY_DATE_RE.match(lines[i + 1]):
+            is_resolution = re.search(r"(?<![A-Z])RES(?:OL|(?![A-Z]))", lines[i + 1])
+            if len(below) == 1 and ANY_DATE_RE.match(lines[i + 1]) and not is_resolution:
                 found.append(below[0])
-    return found
+        elif not NOT_CLAIMED_RE.search(rest):
+            doubtful.extend(find_dates(FECHA_CELL_RE.split(rest)[0])[:1])
+    return found, doubtful
 
 
 def _dates_for_label(lines: list[str], index: int, label: re.Pattern[str]) -> list[date]:
@@ -383,9 +394,12 @@ def extract_date(lines: list[str]) -> date | None:
     lines = [" ".join(line.split()) for line in lines]
     labelled = (_dates_for_label(lines, i, DATE_LABELS) for i in range(len(lines)))
     emission = next((dates[0] for dates in labelled if dates), None)
-    for atencion in _atencion_dates(lines):
+    found, doubtful = _atencion_dates(lines)
+    for atencion in found:
         if emission is None or atencion <= emission:
             return atencion
+    if emission and any(d < emission for d in doubtful):
+        return None
     if emission:
         return emission
     for i, line in enumerate(lines):
@@ -399,7 +413,7 @@ def extract_date(lines: list[str]) -> date | None:
 def _line_amounts(line: str, labelled: bool) -> list[int]:
     raw = AMOUNT_RE.findall(line)
     if not raw and labelled:
-        raw = BARE_AMOUNT_RE.findall(line) or PLAIN_TOTAL_RE.findall(line)
+        raw = BARE_AMOUNT_RE.findall(line)
     return [a for a in (parse_amount(m) for m in raw) if a]
 
 
@@ -415,13 +429,14 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
 
     A boleta de honorarios is claimed for its gross "Total Honorarios": retention and net
     (líquido) amounts are ignored. A label whose amount sits on the next line is supported.
-    A subtotal or the cash handed over counts only without a total; an unreadable total gives
-    None.
+    A subtotal or a total without thousands separators counts only when nothing better is
+    found, and an unreadable total gives None.
     """
     is_boleta = doc_type == DocType.BOLETA_HONORARIOS
     honorarios: list[int] = []
     totals: list[int] = []
     bonif: list[int] = []
+    plain: list[int] = []
     every: list[int] = []
     unreadable = unreadable_honorarios = False
     for i, line in enumerate(lines):
@@ -429,17 +444,16 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         if net:
             line = line[: net.start()]
         line = DISCOUNT_TOTAL_RE.sub("DESCUENTO", line)
-        discount = NOT_CHARGED_RE.search(line)
-        if discount and TOTAL_LABELS.search(line[: discount.start()]):
-            line = line[: discount.start()]
         is_honorarios = is_boleta and bool(HONORARIOS_TOTAL_LABEL.search(line))
         is_bonif = bool(BONIF_LABELS.search(line))
-        is_partial = "TOTAL" not in SUBTOTAL_RE.sub("", line) and bool(
-            SUBTOTAL_RE.search(line) or TENDERED_RE.search(line)
-        )
+        is_subtotal = bool(SUBTOTAL_RE.search(line)) and "TOTAL" not in SUBTOTAL_RE.sub("", line)
         is_total = bool(TOTAL_LABELS.search(line)) or (not is_boleta and "LIQUIDO" in line)
         labelled = is_honorarios or is_bonif or is_total
         amounts = _line_amounts(line, labelled)
+        digits = None if amounts else PLAIN_TOTAL_RE.search(line)
+        if digits:
+            (honorarios if is_honorarios else plain).append(int(digits.group(1)))
+            continue
         broken = _has_unreadable_amount(line)
         if not amounts and not broken and labelled and not net and not (is_bonif and is_total):
             following = lines[i + 1] if i + 1 < len(lines) else ""
@@ -450,7 +464,7 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
             ):
                 amounts = _line_amounts(following, labelled=True)
                 broken = _has_unreadable_amount(following)
-        if broken and labelled and not is_bonif and not is_partial:
+        if broken and labelled and not is_bonif and not is_subtotal:
             unreadable = True
             unreadable_honorarios = unreadable_honorarios or is_honorarios
         if not amounts:
@@ -460,14 +474,14 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
             bonif.append(amounts[-1])
         elif is_honorarios:
             honorarios.append(amounts[-1])
-        elif labelled and not is_partial:
+        elif labelled and not is_subtotal:
             totals.append(amounts[-1])
     if unreadable_honorarios or (unreadable and not honorarios):
         return None, max(bonif, default=None)
     if honorarios:
         total: int | None = max(honorarios)
     else:
-        total = max(totals) if totals else (max(every) if every else None)
+        total = max(totals or plain or every, default=None)
     bonificado = max(bonif) if bonif else None
     if doc_type != DocType.COMPROBANTE_BONIFICACION and bonificado and not total:
         total = bonificado
@@ -514,7 +528,7 @@ def _is_document_number(norm: str, match: re.Match[str], doc_type: DocType) -> b
     if before.strip(" |"):
         return bool(AFTER_RUT_OR_DATE_RE.search(before))
     previous = norm[:start].rstrip("\n").rpartition("\n")[2]
-    if doc_type in PAYMENT_TYPES and OTHER_NUMBER_LABEL.search(previous):
+    if doc_type in PAYMENT_TYPES and OTHER_NUMBER_HEADING.match(previous):
         return False
     wrapped_address = ADDRESS_LINE.search(previous) and not re.search(r"\d", previous)
     return not wrapped_address or bool(re.match(r"\s*S\.?I\.?I", norm[end + 1 :]))
@@ -523,8 +537,8 @@ def _is_document_number(norm: str, match: re.Match[str], doc_type: DocType) -> b
 def extract_folio(norm: str, doc_type: DocType) -> str | None:
     """Return the document number (folio / N° boleta), or None when no number is clearly it.
 
-    In a boleta or factura, its own bare "N°" under the title beats a later mention of another
-    document ("Pago de factura N° 1"); with any other disagreement neither number is used.
+    A boleta never takes the number of another document it mentions ("Pago de factura N° 1"),
+    and when a bare "N°" under its title disagrees with a later label, neither is used.
     """
     norm = re.sub(r"[^\S\n]+", " ", norm)
     is_payment = doc_type in PAYMENT_TYPES
@@ -534,6 +548,7 @@ def extract_folio(norm: str, doc_type: DocType) -> str | None:
             m
             for m in labelled
             if not OTHER_DOCUMENT_HINT.search(norm[max(0, m.start() - 40) : m.start()])
+            and not _is_mention(norm, m)
         ]
     bare = [
         m
@@ -544,12 +559,30 @@ def extract_folio(norm: str, doc_type: DocType) -> str | None:
     if not candidates:
         return None
     first = candidates[0]
-    title = PAYMENT_TITLE_RE.search(norm)
-    own = next((m for m in bare if title and title.end() <= m.start() < first.start()), None)
-    if is_payment and own and _folio_of(own) != _folio_of(first):
-        mentioned = norm[: first.start()].rpartition("\n")[2].strip()
-        return _folio_of(own) if mentioned else None
+    if is_payment and labelled:
+        title = PAYMENT_TITLE_RE.search(norm)
+        start = title.end() if title else len(norm)
+        rivals = [m for m in NUMBER_RE.finditer(norm, start, first.start()) if m not in labelled]
+        if any(_folio_of(m) != _folio_of(first) and _may_be_own(norm, m) for m in rivals):
+            return None
     return _folio_of(first)
+
+
+def _is_mention(norm: str, match: re.Match[str]) -> bool:
+    """Whether a boleta named mid-line, with the title further up, is another document."""
+    line_start = norm.rfind("\n", 0, match.start()) + 1
+    return (
+        bool(norm[line_start : match.start()].strip(" |"))
+        and not match.group().startswith("FOLIO")
+        and bool(PAYMENT_TITLE_RE.search(norm, 0, line_start))
+    )
+
+
+def _may_be_own(norm: str, match: re.Match[str]) -> bool:
+    """Whether a bare "N°" could still be the boleta's number: not a street, office or phone."""
+    before = norm[norm.rfind("\n", 0, match.start()) + 1 : match.start()]
+    is_address = ADDRESS_LINE.search(before) and not re.search(r"\d", before)
+    return not is_address and not OTHER_NUMBER_LABEL.search(before)
 
 
 def _folio_of(match: re.Match[str]) -> str | None:
@@ -561,7 +594,8 @@ def _is_row_below(norm: str, match: re.Match[str]) -> bool:
     if not norm[: match.start(1)].rstrip(" ").endswith("\n"):
         return False
     after = norm[match.end() :].partition("\n")[0]
-    return "." in match.group(1) or not AFTER_NUMBER_RE.match(after)
+    is_short = len(match.group(1)) <= 3
+    return "." in match.group(1) or (is_short and not AFTER_NUMBER_RE.match(after))
 
 
 def extract_ruts(lines: list[str]) -> tuple[str | None, str | None, int | None]:
