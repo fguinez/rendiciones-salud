@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import io
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from playwright.sync_api import Error as PlaywrightError
 from reportlab.pdfgen import canvas
 
 from rendiciones.api import create_app
+from rendiciones.automation.browser.session import BrowserOptions, BrowserSession
 from rendiciones.config import CSRF_HEADER, CSRF_VALUE, Settings
 from rendiciones.domain import Status
 from rendiciones.recognition.rules import RuleBasedClassifier
@@ -87,3 +90,25 @@ def lista_rendicion(service: RendicionService, ingest: Callable[..., int]) -> in
     rid = grouping.created[0]
     service.set_status(rid, Status.LISTA)
     return rid
+
+
+@pytest.fixture
+def session(tmp_path: Path) -> Iterator[BrowserSession]:
+    """Headless bundled Chromium restricted to 127.0.0.1, with a throwaway profile."""
+    options = BrowserOptions(
+        profile_dir=tmp_path / "profile",
+        headless=True,
+        channel=None,
+        allowed_hosts=frozenset({"127.0.0.1"}),
+        default_timeout_ms=10_000,
+    )
+    browser = BrowserSession(options)
+    try:
+        _ = browser.context
+    except PlaywrightError as exc:  # pragma: no cover - depends on the machine
+        reason = f"Chromium de Playwright no disponible: {type(exc).__name__}"
+        if os.environ.get("CI"):  # CI installs Chromium, so a skip there hides real failures
+            pytest.fail(reason)
+        pytest.skip(reason)
+    yield browser
+    browser.close()
