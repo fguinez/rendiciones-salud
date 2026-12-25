@@ -16,9 +16,11 @@ from rendiciones.domain import (
     DocRole,
     DocumentEdit,
     DocumentView,
+    IncompleteRendicionError,
     RendicionView,
     Status,
     TipoPrestacion,
+    check_transition,
 )
 from rendiciones.grouping import GroupItem, group_items, summarize
 from rendiciones.recognition.base import Classifier, RecognitionInput
@@ -269,12 +271,7 @@ class RendicionService:
         rendicion = self.repo.get_rendicion(rendicion_id)
         if rendicion.status != Status.LISTA:
             return
-        summary = {
-            "tipo_prestacion": rendicion.tipo_prestacion,
-            "fecha_atencion": rendicion.fecha_atencion,
-            "monto": rendicion.monto,
-        }
-        missing = sorted(name for name, value in summary.items() if value is None)
+        missing = rendicion.missing_fields
         if missing:
             self.repo.transition(
                 rendicion_id,
@@ -315,6 +312,7 @@ class RendicionService:
         )
         self.repo.set_grouping(target_rendicion_id, 1.0, "ajustada manualmente")
         self.refresh_summary(target_rendicion_id)
+        self._demote_if_incomplete(target_rendicion_id, via="documento_movido")
         for source_id in sources:
             if source_id == target_rendicion_id:
                 continue
@@ -358,8 +356,13 @@ class RendicionService:
     def set_status(
         self, rendicion_id: int, target: Status, error_message: str | None = None
     ) -> RendicionView:
-        """Generic, state-machine-validated status change."""
+        """State-machine-validated status change; ``lista`` also needs tipo, fecha and monto."""
         updates: dict[str, object] = {}
+        if target == Status.LISTA:
+            rendicion = self.repo.get_rendicion(rendicion_id)
+            check_transition(rendicion.status, target, rendicion.status_before_error)
+            if rendicion.missing_fields:
+                raise IncompleteRendicionError(rendicion_id, rendicion.missing_fields)
         if target == Status.ERROR:
             updates["error_message"] = (error_message or "Error sin detalle")[:500]
         return self.repo.transition(

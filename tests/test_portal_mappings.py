@@ -541,7 +541,7 @@ class ExpiredColmena(FakeColmenaClient):
 def test_session_expiry_does_not_storm(service: RendicionService, lista_rendicion: int) -> None:
     """Only the first rendición hits the portal and goes to error; the rest are skipped."""
     second = service.repo.create_rendicion(confidence=1.0, reason="test")
-    service.set_status(second, Status.LISTA)
+    service.repo.transition(second, Status.LISTA)
     colmena = ExpiredColmena()
 
     report = Pipeline(service, colmena, FakePortalClient("chubb")).run_once()

@@ -129,6 +129,8 @@ Seguridad ante dobles envíos:
   rechazada, sin importar el monto. Si sigue en curso, está aprobada o aún no aparece, queda
   en `error` con ese N°: regístralo por la API para seguir con ella, o usa
   `--allow-duplicate ID` para enviarla otra vez.
+- Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
+  documentos pierde alguno, vuelve a `borrador`.
 - Justo antes del clic final se guarda un marcador en la base. Si el proceso se corta, la
   siguiente pasada no reenvía: busca la solicitud en el portal y la asocia, o deja la
   rendición en `error` pidiendo revisar. Tras revisar el portal:

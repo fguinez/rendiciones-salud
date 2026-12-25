@@ -210,6 +210,25 @@ def test_invalid_status_change_is_conflict(client: TestClient, lista_id: int) ->
     assert response.status_code == 409
 
 
+def test_marking_several_lista_skips_the_incomplete_one(
+    client: TestClient, pdf_of: PdfFactory
+) -> None:
+    """The bulk action's calls mark the complete rendición and get a 409 for the other."""
+    files = [("boleta.pdf", pdf_of("boleta_laboratorio")), ("lentes.pdf", pdf_of("factura_lentes"))]
+    complete, incomplete = [f["rendicion_id"] for f in upload(client, files).json()["files"]]
+    [doc] = client.get(f"/api/rendiciones/{incomplete}").json()["documents"]
+    client.patch(f"/api/documents/{doc['id']}", json={"monto": None}).raise_for_status()
+
+    responses = [
+        client.post(f"/api/rendiciones/{rid}/status", json={"status": "lista"})
+        for rid in (complete, incomplete)
+    ]
+
+    assert [r.status_code for r in responses] == [200, 409]
+    assert "le falta: monto" in responses[1].json()["detail"]
+    assert client.get(f"/api/rendiciones/{incomplete}").json()["status"] == "borrador"
+
+
 def test_patch_and_move(client: TestClient, lista_id: int) -> None:
     """Fields can be edited and documents moved to a new rendición."""
     doc_id = client.get(f"/api/rendiciones/{lista_id}").json()["documents"][1]["id"]
