@@ -6,7 +6,7 @@ import { deleteRendiciones, mergeInto, moveDocs, readiness, setStatus } from "./
 import { drag } from "./dnd.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
-  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, providerOf, refresh, setQuery, state, subscribe,
+  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, isShared, providerOf, refresh, setQuery, state, subscribe,
   supportDocs, viewByKey, visibleItems,
 } from "./store.js";
 import { chooseFiles } from "./upload.js";
@@ -206,7 +206,8 @@ function renderBulkBar(shown) {
   const { ok: ready, skipped } = readiness(picked);
   const back = picked.filter((r) => ["lista", "colmena_rechazada", "error"].includes(r.status)).map((r) => r.id);
   const editable = picked.filter(isEditable);
-  const canMerge = picked.length >= 2 && editable.length === picked.length;
+  const sharing = picked.some((r) => r.documents.some(isShared));
+  const canMerge = picked.length >= 2 && editable.length === picked.length && !sharing;
   const total = picked.reduce((acc, r) => acc + (r.monto || 0), 0);
   bar.hidden = false;
   bar.replaceChildren(
@@ -219,7 +220,8 @@ function renderBulkBar(shown) {
         }, "primary"),
       bulkButton("Volver a borrador", "pencil", back, "Solo para listas, rechazadas por Colmena o con error", () => setStatus(back, "borrador")),
       bulkButton("Unir en una rendición", "merge", canMerge ? picked.map((r) => r.id) : [],
-        picked.length < 2 ? "Selecciona al menos dos rendiciones" : "Solo se pueden unir borradores o listas", () => {
+        picked.length < 2 ? "Selecciona al menos dos rendiciones"
+          : sharing ? "Comparten una orden médica: quítala de una antes de unirlas" : "Solo se pueden unir borradores o listas", () => {
           const [target, ...rest] = [...picked].sort((a, b) => a.id - b.id).map((r) => r.id);
           state.selected.clear();
           return mergeInto(target, rest);

@@ -5,7 +5,7 @@ import { openMenu } from "../feedback.js";
 import { moveDocs } from "./actions.js";
 import { drag, endDocDrag, startDocDrag } from "./dnd.js";
 import { statusBadge } from "./list.js";
-import { isEditable, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
+import { isEditable, isShared, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
 
 const review = { docs: new Set(), selected: new Set(), unsubscribe: null, returnFocus: null };
 
@@ -38,7 +38,7 @@ function groups() {
   return [...ids].sort((a, b) => a - b).map((id) => state.byId.get(id)).filter(Boolean);
 }
 
-const movable = (r, d) => isEditable(r) && d.role === "soporte";
+const movable = (r, d) => isEditable(r) && d.role === "soporte" && !isShared(d);
 
 async function move(docIds, target, message) {
   for (const id of docIds) review.docs.add(id); // keep them on screen wherever they land

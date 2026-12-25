@@ -147,6 +147,7 @@ export const LABELS = {
     documento_quitado: "Documento quitado", documento_editado: "Documento editado",
     documento_adjuntado: "Documento adjuntado", valores_desbloqueados: "Datos recalculados desde los documentos",
     comprobante_adjuntado: "Comprobante adjuntado", agrupacion_restaurada: "Agrupación restaurada",
+    orden_compartida: "Orden médica de otra rendición agregada",
     liquidacion_adjuntada: "Liquidación de Chubb adjuntada",
     colmena_enviada: "Enviada a Colmena", colmena_resultado: "Resultado de Colmena",
     chubb_enviada: "Enviada a Chubb", chubb_resultado: "Resultado de Chubb",

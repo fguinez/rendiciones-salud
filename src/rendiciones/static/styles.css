@@ -499,6 +499,7 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .doc-meta { font-size: 0.8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .doc-tools { display: flex; gap: 2px; }
 .doc-body { display: grid; gap: 14px; padding: 4px 12px 14px; }
+.doc-uses { display: flex; gap: 6px; align-items: center; margin: 0; padding: 0 12px 8px 32px; font-size: 0.82rem; color: var(--text-2); }
 @container (min-width: 600px) {
   .doc-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .doc-body .form-grid { grid-template-columns: 1fr; }
@@ -545,6 +546,17 @@ dialog.confirm { width: 440px; padding: 20px; }
 .dialog-list { margin: 0 0 8px; padding-left: 18px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
+dialog.share { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; overflow: auto; }
+.share fieldset { border: 0; margin: 12px 0; padding: 0; min-width: 0; }
+.share legend { padding: 0 0 4px; font-weight: 600; color: var(--text); }
+.share .doc-preview iframe { height: 240px; }
+.share .doc-preview img { max-height: 240px; }
+.share-list { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.share-list li + li { border-top: 1px solid var(--border); }
+.share-option { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 8px 10px; cursor: pointer; }
+.share-option:hover { background: var(--hover); }
+.share-name { flex: 1 1 180px; color: var(--text); }
+.share-confirm { display: flex; gap: 8px; align-items: flex-start; color: var(--text); cursor: pointer; }
 dialog.batch { width: min(1120px, calc(100vw - 24px)); height: min(820px, calc(100vh - 24px)); }
 dialog.batch[open] { display: flex; flex-direction: column; }
 .batch-inner { display: flex; flex-direction: column; flex: 1; min-height: 0; }
