@@ -1,48 +1,95 @@
-"""Rules for one orden médica used by several rendiciones without freeing any boleta."""
+"""Rules for one orden médica used by several rendiciones without freeing any boleta.
+
+Nothing here decides that two expenses are different: only a person does, for the exact files
+and values they saw side by side. ``pair_token`` identifies what they saw.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import hashlib
+import json
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
-from datetime import date
 
 from rendiciones.domain import (
     EDITABLE_STATUSES,
-    SUPPORT_TYPES,
     DocRole,
     DocType,
     DocumentView,
+    RendicionView,
     SharedDocumentError,
+    Status,
 )
-
-_NEVER_CLAIMED = SUPPORT_TYPES | {DocType.COMPROBANTE_BONIFICACION, DocType.DOCUMENTO_CHUBB}
 
 
 @dataclass(frozen=True)
-class Claim:
-    """What a rendición claims: its documents without the shared orders, and its own fecha."""
+class Side:
+    """What one rendición claims at a portal."""
 
-    documents: Sequence[DocumentView]
-    fechas: frozenset[date | None]
-    complete: bool = True  # False when something that was sent is no longer here
+    rendicion: RendicionView
+    documents: tuple[DocumentView, ...]
 
-    @property
-    def boletas(self) -> list[DocumentView]:
-        """Documents that are, or could be, a boleta: "otro" and any with a monto."""
-        return [
-            d
-            for d in self._support
-            if d.extraction.doc_type not in _NEVER_CLAIMED or d.extraction.monto is not None
-        ]
-
-    @property
-    def comparable(self) -> list[DocumentView]:
-        """The boletas, plus whatever has a folio: its type may be wrong."""
-        return [d for d in self._support if d in self.boletas or _folio(d)]
+    @classmethod
+    def of(cls, rendicion: RendicionView, portal: str, sent: Set[str]) -> Side:
+        """Its support documents, for Chubb also the comprobantes, and whatever it already sent."""
+        roles = {DocRole.SOPORTE} | ({DocRole.BONIFICACION_COLMENA} if portal == "chubb" else set())
+        return cls(
+            rendicion,
+            tuple(d for d in rendicion.documents if d.role in roles or d.sha256 in sent),
+        )
 
     @property
-    def _support(self) -> list[DocumentView]:
-        return [d for d in self.documents if d.role == DocRole.SOPORTE]
+    def own(self) -> tuple[DocumentView, ...]:
+        """Its documents without the shared orders."""
+        return tuple(d for d in self.documents if not d.is_shared)
+
+    def state(self) -> list[object]:
+        """Everything a confirmation depends on, in a stable order."""
+        r = self.rendicion
+        documents = sorted(
+            [
+                d.sha256,
+                d.role.value,
+                d.extraction.doc_type.value,
+                d.extraction.folio,
+                str(d.extraction.fecha),
+                d.extraction.monto,
+                d.extraction.provider_rut,
+                d.extraction.provider_name,
+            ]
+            for d in self.documents
+        )
+        return [r.id, str(r.fecha_atencion), r.monto, documents]
+
+
+@dataclass(frozen=True)
+class Pair:
+    """Two rendiciones with a common orden médica, as a person compares them for a portal."""
+
+    portal: str
+    sides: tuple[Side, Side]
+    confirmed: bool = False
+
+    @property
+    def token(self) -> str:
+        """Digest of both sides; any change in either gives another one."""
+        return pair_token(self.portal, *self.sides)
+
+
+def pair_token(portal: str, one: Side, other: Side) -> str:
+    """Same digest whichever side comes first."""
+    states = sorted((one.state(), other.state()), key=lambda s: str(s[0]))
+    return hashlib.sha256(json.dumps([portal, states]).encode()).hexdigest()
+
+
+def next_portal(rendicion: RendicionView) -> str | None:
+    """Portal the rendición would be sent to next, or None if it is not waiting to be sent."""
+    status = rendicion.status
+    if status == Status.ERROR and rendicion.status_before_error is not None:
+        status = rendicion.status_before_error
+    if status in EDITABLE_STATUSES:
+        return "colmena"
+    return "chubb" if status == Status.COLMENA_APROBADA else None
 
 
 def require_unsent(status: str, rendicion_id: int) -> None:
@@ -63,33 +110,69 @@ def order_fields_problem(doc: DocumentView) -> str | None:
 
 
 def _folio(doc: DocumentView) -> str:
-    return "".join(c for c in doc.extraction.folio or "" if c.isdigit()).lstrip("0")
+    return _digits(doc.extraction.folio or "").lstrip("0")
 
 
-def _fechas(claim: Claim, documents: Iterable[DocumentView]) -> set[date | None]:
-    return {*claim.fechas} | {d.extraction.fecha for d in documents}
+def _digits(text: str) -> str:
+    return "".join(c for c in text if c.isdigit())
 
 
-def claim_doubt(own: Claim, sent: Claim) -> str:
-    """Why ``own`` may claim again what ``sent`` already did ("" when they clearly differ).
+def pair_warnings(pair: Pair, pages: Mapping[int, int], texts: Mapping[int, str]) -> list[str]:
+    """What suggests that both sides claim the same expense. It never permits anything.
 
-    A new scan of a sent boleta is another file and may be misread, so both the folio and the
-    fecha must differ. A different monto proves nothing: people correct it in the rendición.
+    ``pages`` and ``texts`` (embedded text, no OCR) are keyed by document id.
     """
-    ours, theirs = own.comparable, sent.comparable
-    if not own.boletas:
-        return "esta rendición no tiene una boleta propia"
-    if not sent.boletas or not sent.complete:
-        return "ya no están aquí todas las boletas de ese envío para compararlas"
-    if not all(_folio(d) for d in ours):
-        return "falta el folio de una boleta de esta rendición"
-    if not all(_folio(d) for d in theirs):
-        return "falta el folio de una boleta ya enviada"
-    if {_folio(d) for d in ours} & {_folio(d) for d in theirs}:
-        return "una boleta tiene el mismo folio que otra ya enviada"
-    our_fechas, their_fechas = _fechas(own, ours), _fechas(sent, theirs)
-    if None in our_fechas | their_fechas:
-        return "falta la fecha de una boleta"
-    if our_fechas & their_fechas:
-        return "una boleta tiene la misma fecha que otra ya enviada"
-    return ""
+    one, other = pair.sides
+    found = []
+    if {_folio(d) for d in one.own} & {_folio(d) for d in other.own} - {""}:
+        found.append("Hay documentos con el mismo folio en las dos.")
+    for side, against in ((one, other), (other, one)):
+        for doc in side.own:
+            folio = _folio(doc)
+            if len(folio) < 3:
+                continue
+            found += [
+                f"El folio {doc.extraction.folio} de «{doc.original_name}» aparece dentro de "
+                f"«{d.original_name}» (#{against.rendicion.id})."
+                for d in against.own
+                if folio != _folio(d) and folio in _numbers(texts.get(d.id, ""))
+            ]
+    fechas = [
+        {side.rendicion.fecha_atencion, *(d.extraction.fecha for d in side.own)} - {None}
+        for side in pair.sides
+    ]
+    if fechas[0] & fechas[1]:
+        found.append("Coincide una fecha.")
+    montos = [
+        {side.rendicion.monto, *(d.extraction.monto for d in side.own)} - {None}
+        for side in pair.sides
+    ]
+    if montos[0] & montos[1]:
+        found.append("Coincide un monto.")
+    ruts = [{d.extraction.provider_rut for d in side.own} - {None} for side in pair.sides]
+    if ruts[0] & ruts[1]:
+        found.append("Son del mismo prestador.")
+    for side in pair.sides:
+        if not side.own:
+            found.append(f"La #{side.rendicion.id} solo tiene la orden, sin boleta que comparar.")
+        found += [
+            f"«{d.original_name}» (#{side.rendicion.id}) tiene {pages[d.id]} páginas: "
+            "puede traer más de una boleta."
+            for d in side.own
+            if pages.get(d.id, 1) > 1
+        ]
+        found += [
+            f"«{d.original_name}» (#{side.rendicion.id}) no se pudo leer: ábrelo y revísalo."
+            for d in side.own
+            if pages.get(d.id) == 0
+        ]
+        found += [
+            f"«{d.original_name}» (#{side.rendicion.id}) no tiene folio leído."
+            for d in side.own
+            if not _folio(d)
+        ]
+    return found
+
+
+def _numbers(text: str) -> set[str]:
+    return {_digits(word).lstrip("0") for word in text.replace("°", " ").split()} - {""}

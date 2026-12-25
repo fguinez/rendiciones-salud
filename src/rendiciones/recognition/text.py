@@ -113,6 +113,18 @@ def pdf_text(path: Path) -> str:
         return ""
 
 
+def pdf_pages(path: Path) -> tuple[int, str]:
+    """Number of pages and embedded text; (0, "") if the file cannot be read."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(str(path))
+        return len(reader.pages), "\n".join(p.extract_text() or "" for p in reader.pages)
+    except Exception as exc:
+        logger.warning("could not read the pages of a PDF (%s)", type(exc).__name__)
+        return 0, ""
+
+
 def pdf_ocr(path: Path) -> str:
     """Render the first pages of a scanned PDF and OCR them."""
     try:

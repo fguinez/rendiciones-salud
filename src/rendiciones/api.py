@@ -54,6 +54,7 @@ from rendiciones.runner import (
 )
 from rendiciones.rut import normalize as normalize_rut
 from rendiciones.services import NotEditableError, RendicionService
+from rendiciones.sharing import Pair
 from rendiciones.storage import UploadError
 from rendiciones.workflow import (
     ACCOUNTS,
@@ -111,6 +112,12 @@ class ShareOrderPayload(BaseModel):
 
     rendicion_ids: list[int] = Field(min_length=1, max_length=100)
     confirmed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DistinctPayload(BaseModel):
+    """Token of the comparison in which the user saw that the expenses are different."""
+
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class BulkMovePayload(BaseModel):
@@ -260,6 +267,27 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
     }
 
 
+def pair_json(pair: Pair, warnings: list[str]) -> dict[str, Any]:
+    """Serialize two rendiciones to compare them; ``token`` confirms exactly this."""
+    return {
+        "portal": pair.portal,
+        "token": pair.token,
+        "confirmed": pair.confirmed,
+        "warnings": warnings,
+        "sides": [
+            {
+                "rendicion_id": side.rendicion.id,
+                "status": side.rendicion.status.value,
+                "tipo_prestacion": side.rendicion.tipo_prestacion,
+                "fecha_atencion": side.rendicion.fecha_atencion,
+                "monto": side.rendicion.monto,
+                "documents": [document_json(d) for d in side.documents],
+            }
+            for side in pair.sides
+        ],
+    }
+
+
 # ------------------------------------------------------------------ middleware
 
 
@@ -326,8 +354,12 @@ def create_app(
         service, lock, portal_clients or clients_factory(), workflows, bank=bank
     )
 
+    def full_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
+        comparisons = [asdict(c) for c in service.comparisons(r)]
+        return {**rendicion_json(r, workflow), "comparisons": comparisons}
+
     def view(r: RendicionView) -> dict[str, Any]:
-        return rendicion_json(r, workflows.read())
+        return full_json(r, workflows.read())
 
     def workflow_json(workflow: Workflow) -> dict[str, Any]:
         return {
@@ -421,7 +453,7 @@ def create_app(
     def list_rendiciones(status: Status | None = None) -> list[dict[str, Any]]:
         """List rendiciones, optionally filtered by status."""
         workflow = workflows.read()
-        return [rendicion_json(r, workflow) for r in service.repo.list_rendiciones(status)]
+        return [full_json(r, workflow) for r in service.repo.list_rendiciones(status)]
 
     @app.get("/api/rendiciones/{rendicion_id}")
     def get_rendicion(rendicion_id: int) -> dict[str, Any]:
@@ -483,6 +515,19 @@ def create_app(
         """Attach a file (e.g. the Colmena comprobante de bonificación)."""
         doc = service.attach_file(rendicion_id, file.file, file.filename or "archivo", role)
         return document_json(doc)
+
+    @app.get("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
+    def compare(rendicion_id: int, other_id: int) -> dict[str, Any]:
+        """Two rendiciones that use the same orden médica, to tell their expenses apart."""
+        return pair_json(*service.pair(rendicion_id, other_id))
+
+    @app.post("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
+    def confirm_distinct(
+        rendicion_id: int, other_id: int, payload: DistinctPayload
+    ) -> dict[str, Any]:
+        """Confirm that both are different expenses, as seen in ``GET``; 409 if they changed."""
+        service.confirm_distinct(rendicion_id, other_id, payload.token)
+        return view(service.repo.get_rendicion(rendicion_id))
 
     @app.get("/api/rendiciones/{rendicion_id}/events")
     def events(rendicion_id: int) -> list[dict[str, Any]]:

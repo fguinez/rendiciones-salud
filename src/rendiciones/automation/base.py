@@ -37,6 +37,10 @@ class SessionExpiredError(PortalError):
         self.portal = portal
 
 
+class UncomparedExpenseError(PortalError):
+    """Not sent: a person has yet to say that it is not the same expense as another one."""
+
+
 # Short alias used throughout the docs.
 SessionExpired = SessionExpiredError
 

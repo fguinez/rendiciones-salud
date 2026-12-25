@@ -26,8 +26,8 @@ from rendiciones.domain import (
 from rendiciones.grouping import GroupItem, group_items, summarize
 from rendiciones.recognition.base import Classifier, RecognitionInput
 from rendiciones.recognition.order_check import order_file_problem
-from rendiciones.recognition.text import extract_text
-from rendiciones.sharing import order_fields_problem
+from rendiciones.recognition.text import extract_text, pdf_pages
+from rendiciones.sharing import Pair, next_portal, order_fields_problem, pair_warnings
 from rendiciones.storage import FileStore, UploadError, sanitize_filename, sanitize_relative_folder
 
 logger = logging.getLogger(__name__)
@@ -82,6 +82,15 @@ def to_item(doc: DocumentView) -> GroupItem:
         rendicion_id=doc.rendicion_id,
         shared=doc.is_shared,
     )
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Another rendición with the same orden médica, and whether a person told them apart."""
+
+    rendicion_id: int
+    confirmed: bool
+    required: bool  # it was already sent, so this one waits for the comparison
 
 
 @dataclass(frozen=True)
@@ -244,7 +253,7 @@ class RendicionService:
                 f"«{doc.original_name}» no se puede usar en varias rendiciones: {problem}. "
                 "Es para no cobrar dos veces la misma boleta"
             )
-        self.repo.share_document(doc_id, targets)
+        self.repo.share_document(doc, targets)
         for rendicion_id in targets:
             self.refresh_summary(rendicion_id)
             self._demote_if_incomplete(rendicion_id, via="orden_compartida")
@@ -259,6 +268,45 @@ class RendicionService:
             raise SharedDocumentError("Ese documento no se comparte con esta rendición")
         self.repo.unshare_document(doc_id, rendicion_id)
         self._after_removal(rendicion_id, [doc_id])
+
+    def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
+        """Rendiciones to compare with this one before sending it, as they share an order."""
+        portal = next_portal(rendicion)
+        peers = {rid for d in rendicion.documents if d.is_shared for rid in d.used_in}
+        if portal is None or not peers:
+            return []
+        pending = {
+            rid
+            for earlier in self.repo.earlier_requests(portal, rendicion)
+            for rid in earlier.to_compare
+        }
+        return [
+            Comparison(rid, self.repo.pair(portal, rendicion.id, rid).confirmed, rid in pending)
+            for rid in sorted((peers | pending) - {rendicion.id})
+        ]
+
+    def pair(self, rendicion_id: int, other_id: int) -> tuple[Pair, list[str]]:
+        """Both rendiciones side by side, with what suggests that they are the same expense."""
+        portal = next_portal(self.repo.get_rendicion(rendicion_id))
+        if portal is None:
+            raise SharedDocumentError(f"La rendición {rendicion_id} no está por enviarse")
+        pair = self.repo.pair(portal, rendicion_id, other_id)
+        pages: dict[int, int] = {}
+        texts: dict[int, str] = {}
+        for doc in (d for side in pair.sides for d in side.own if d.mime == "application/pdf"):
+            pages[doc.id], texts[doc.id] = pdf_pages(doc.path)
+        return pair, pair_warnings(pair, pages, texts)
+
+    def confirm_distinct(self, rendicion_id: int, other_id: int, token: str) -> None:
+        """Record that the user compared both and they are different expenses.
+
+        ``token`` is the one of the comparison they saw; any later change makes it void.
+        """
+        portal = next_portal(self.repo.get_rendicion(rendicion_id))
+        if portal is None:
+            raise SharedDocumentError(f"La rendición {rendicion_id} no está por enviarse")
+        self.repo.confirm_distinct(portal, rendicion_id, other_id, token)
+        logger.info("rendiciones %d and %d compared for %s", rendicion_id, other_id, portal)
 
     def edit(
         self,
@@ -352,6 +400,7 @@ class RendicionService:
         sources = list(dict.fromkeys(d.rendicion_id for d in docs if d.rendicion_id is not None))
         for source_id in sources:
             self._require_editable(self.repo.get_rendicion(source_id))
+        created = target_rendicion_id is None
         if target_rendicion_id is None:
             target_rendicion_id = self.repo.create_rendicion(
                 confidence=1.0, reason="creada manualmente"
@@ -362,8 +411,12 @@ class RendicionService:
         result = MoveResult(rendicion_id=target_rendicion_id)
         if not moved:
             return result
-        for doc in moved:
-            self.repo.set_document_rendicion(doc.id, target_rendicion_id)
+        try:
+            self.repo.move_documents([d.id for d in moved], target_rendicion_id)
+        except SharedDocumentError:
+            if created:
+                self.repo.delete_rendicion(target_rendicion_id)
+            raise
         self.repo.add_event(
             target_rendicion_id, "documento_movido", {"document_ids": [d.id for d in moved]}
         )

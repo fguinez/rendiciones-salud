@@ -1,0 +1,502 @@
+"""Two boletas with one orden médica: nothing goes that #18 blocks until a person compares them."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
+
+from conftest import fixture_text
+from rendiciones.automation.base import (
+    PortalError,
+    PortalState,
+    StatusResult,
+    SubmissionResult,
+    UncomparedExpenseError,
+)
+from rendiciones.automation.browser.common import refuse_if_already_sent
+from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
+from rendiciones.cli import main
+from rendiciones.db import NotFoundError
+from rendiciones.domain import (
+    DocRole,
+    DocType,
+    DocumentEdit,
+    DocumentView,
+    RendicionView,
+    SharedDocumentError,
+    Status,
+)
+from rendiciones.pipeline import Pipeline, Portal, record_submission
+from rendiciones.services import RendicionService
+from test_shared_orders import (
+    BOLETA_TEXT,
+    OTHER_BOLETA,
+    PORTALS,
+    Upload,
+    files_of,
+    home,
+    order,  # noqa: F401
+    other,  # noqa: F401
+    send,
+    share,
+    upload,  # noqa: F401
+)
+
+# ruff: noqa: F811
+
+pytestmark = pytest.mark.usefixtures("order_ocr")
+
+COPY = BOLETA_TEXT + "Copia cliente"
+VOUCHER = OTHER_BOLETA.replace("000982", "777123").replace("40.000", "24.000")
+
+
+def check(
+    service: RendicionService, portal: str, target: int, state: PortalState = PortalState.PENDING
+) -> None:
+    """Run the guard with a portal that answers ``state`` for every request."""
+    rendicion = service.repo.get_rendicion(target)
+    refuse_if_already_sent(service.repo, portal, rendicion, lambda _: StatusResult(state))
+
+
+def confirm(service: RendicionService, portal: str, one: int, two: int) -> None:
+    """Say that both are different expenses, as they are now."""
+    service.repo.confirm_distinct(portal, one, two, service.repo.pair(portal, one, two).token)
+
+
+def blocked_before(service: RendicionService, portal: str, rendicion: RendicionView) -> bool:
+    """The rule of #18: any file of the rendición, or the rendición itself, in some request."""
+    with service.repo.connect() as conn:
+        sent = conn.execute(
+            "SELECT rendicion_id, sha256 FROM submitted_documents WHERE portal = ?", (portal,)
+        ).fetchall()
+    digests = {d.sha256 for d in rendicion.documents}
+    return any(s["rendicion_id"] == rendicion.id or s["sha256"] in digests for s in sent)
+
+
+Scenario = Callable[[RendicionService, DocumentView, Upload, str], int]
+
+
+def _with(text: str, sent: str | None = None) -> Scenario:
+    """Another file next to the shared order; ``sent`` replaces the boleta that was sent."""
+
+    def scenario(
+        service: RendicionService, order: DocumentView, upload: Upload, portal: str
+    ) -> int:
+        if sent is not None:
+            boleta = files_of(service, home(order))[0]
+            service.move_document(upload(sent).id, home(order))
+            service.delete_document(boleta)
+        target = home(upload(text))
+        share(service, order, target)
+        send(service, portal, home(order))
+        return target
+
+    return scenario
+
+
+def _corrected(service: RendicionService, order: DocumentView, upload: Upload, portal: str) -> int:
+    target = _with(OTHER_BOLETA)(service, order, upload, portal)
+    service.edit(target, fecha_atencion=date(2026, 10, 3), monto=24000)
+    return target
+
+
+def _mistyped(service: RendicionService, order: DocumentView, upload: Upload, portal: str) -> int:
+    target = home(upload(OTHER_BOLETA))
+    copy = upload(COPY)
+    service.edit_document(copy.id, DocumentEdit.build(doc_type=DocType.RECETA, monto=None))
+    service.move_document(copy.id, target)
+    share(service, order, target)
+    send(service, portal, home(order))
+    return target
+
+
+def _interrupted(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = home(upload(COPY))
+    share(service, order, target)
+    digests = [d.sha256 for d in service.repo.get_rendicion(home(order)).documents]
+    service.repo.set_marker(home(order), portal, "final_click", sha256s=digests)
+    return target
+
+
+COMPARABLE: dict[str, Scenario] = {
+    "another": _with(OTHER_BOLETA),
+    "rescan": _with(COPY),
+    "misread": _with(OTHER_BOLETA.replace("40.000", "24.000")),
+    "same-day": _with(BOLETA_TEXT.replace("000981", "000982")),
+    "no-folio": _with(OTHER_BOLETA.replace("N° 000982", "")),
+    "no-boleta": _with(fixture_text("receta")),
+    "two-boletas-sent": _with(COPY, sent=OTHER_BOLETA + BOLETA_TEXT),
+    "two-boletas-own": _with(OTHER_BOLETA + BOLETA_TEXT),
+    "voucher": _with(VOUCHER),
+    "attention-number": _with(COPY.replace("N° 000981", "N° 555444").replace("03/10", "09/10")),
+    "corrected": _corrected,
+    "mistyped": _mistyped,
+    "interrupted": _interrupted,
+}
+
+
+def _boleta_moved(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = _with(OTHER_BOLETA)(service, order, upload, portal)
+    service.move_document(files_of(service, home(order))[0], target)
+    return target
+
+
+def _sender_deleted(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = _with(OTHER_BOLETA)(service, order, upload, portal)
+    service.delete_rendicion(home(order))
+    return target
+
+
+def _sent_boleta_swapped(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = _with(OTHER_BOLETA)(service, order, upload, portal)
+    boleta = files_of(service, home(order))[0]
+    service.move_document(upload(OTHER_BOLETA.replace("000982", "000990")).id, home(order))
+    service.move_document(boleta, None)
+    return target
+
+
+def _order_moved(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = home(upload(OTHER_BOLETA))
+    send(service, portal, home(order))
+    service.move_document(order.id, target)
+    return target
+
+
+def _own_request(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> int:
+    target = _with(OTHER_BOLETA)(service, order, upload, portal)
+    send(service, portal, target)
+    return target
+
+
+NEVER: dict[str, Scenario] = {
+    "boleta-moved": _boleta_moved,
+    "sender-deleted": _sender_deleted,
+    "sent-boleta-swapped": _sent_boleta_swapped,
+    "order-moved": _order_moved,
+    "own-request": _own_request,
+}
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("name", [*COMPARABLE, *NEVER])
+def test_whatever_was_blocked_still_is(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str, name: str
+) -> None:
+    """Without a comparison every scenario blocks under the rule of #18 and under this one."""
+    target = {**COMPARABLE, **NEVER}[name](service, order, upload, portal)
+
+    assert blocked_before(service, portal, service.repo.get_rendicion(target))
+    with pytest.raises(PortalError) as refusal:
+        check(service, portal, target)
+
+    assert isinstance(refusal.value, UncomparedExpenseError) is (name in COMPARABLE)
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("name", COMPARABLE)
+def test_compared_expenses_can_be_sent(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str, name: str
+) -> None:
+    """Whatever the folios and fechas say, the person who compared both files decides."""
+    target = COMPARABLE[name](service, order, upload, portal)
+
+    confirm(service, portal, home(order), target)
+
+    check(service, portal, target)
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("name", NEVER)
+def test_no_comparison_frees_what_is_not_only_a_shared_order(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str, name: str
+) -> None:
+    """The boleta itself, or files that are gone, block even after a confirmation."""
+    target = NEVER[name](service, order, upload, portal)
+
+    if name == "sender-deleted":
+        with pytest.raises(NotFoundError):
+            confirm(service, portal, home(order), target)
+    else:
+        confirm(service, portal, home(order), target)
+
+    with pytest.raises(PortalError) as refusal:
+        check(service, portal, target)
+    assert not isinstance(refusal.value, UncomparedExpenseError)
+
+
+def test_rejected_request_needs_no_comparison(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """A request that the portal shows as rejected blocks nothing, as before."""
+    share(service, order, other)
+    send(service, "colmena", home(order))
+
+    check(service, "colmena", other, PortalState.REJECTED)
+
+
+@pytest.mark.parametrize("side", ["own", "sent"])
+@pytest.mark.parametrize("change", ["folio", "fecha", "monto", "rendicion", "added", "removed"])
+def test_any_change_voids_the_comparison(
+    service: RendicionService,
+    order: DocumentView,
+    other: int,
+    upload: Upload,
+    side: str,
+    change: str,
+) -> None:
+    """A confirmation is for the files and values the person saw, on both sides."""
+    share(service, order, other)
+    changed = other if side == "own" else home(order)
+    extra = upload(fixture_text("receta"))
+    if change == "removed":
+        service.move_document(extra.id, changed)
+    confirm(service, "colmena", other, home(order))
+    if change in ("folio", "fecha", "monto"):
+        value = {"folio": "000777", "fecha": date(2026, 10, 9), "monto": 1000}[change]
+        service.edit_document(files_of(service, changed)[0], DocumentEdit.build(**{change: value}))
+    elif change == "rendicion":
+        service.edit(changed, monto=1000)
+    elif change == "added":
+        service.move_document(extra.id, changed)
+    else:
+        service.delete_document(extra.id)
+    send(service, "colmena", home(order))
+
+    with pytest.raises(UncomparedExpenseError):
+        check(service, "colmena", other)
+
+
+def test_change_during_a_pass_counts(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """Neither the data the pass loaded nor the newer one is sent if they differ."""
+    boleta = upload(OTHER_BOLETA)
+    target = home(boleta)
+    share(service, order, target)
+    send(service, "colmena", home(order))
+    loaded = service.repo.get_rendicion(target)
+    confirm(service, "colmena", target, home(order))
+    service.edit_document(boleta.id, DocumentEdit.build(folio="000981"))
+
+    before = service.repo.earlier_requests("colmena", loaded)
+    confirm(service, "colmena", target, home(order))
+    after = service.repo.earlier_requests("colmena", loaded)
+
+    assert [e.to_compare for e in (*before, *after)] == [(home(order),)] * 2
+
+
+def test_token_of_an_older_comparison_is_refused(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """If something changed while the person was looking, they have to look again."""
+    share(service, order, other)
+    pair, _ = service.pair(other, home(order))
+    service.edit(home(order), monto=1000)
+
+    with pytest.raises(SharedDocumentError, match="vuelve a compararlas"):
+        service.confirm_distinct(other, home(order), pair.token)
+
+    assert not service.pair(other, home(order))[0].confirmed
+
+
+def test_each_pair_is_compared(
+    service: RendicionService, order: DocumentView, other: int, upload: Upload
+) -> None:
+    """Telling one rendición apart says nothing about a third one."""
+    third = home(upload(COPY))
+    share(service, order, other, third)
+    send(service, "colmena", home(order))
+    confirm(service, "colmena", other, home(order))
+    confirm(service, "colmena", other, third)
+
+    check(service, "colmena", other)
+    with pytest.raises(UncomparedExpenseError):
+        check(service, "colmena", third)
+
+
+def test_same_number_on_two_rendiciones_needs_both(
+    service: RendicionService, order: DocumentView, other: int, upload: Upload
+) -> None:
+    """A N° registered by hand on two rendiciones is compared with each of them."""
+    copy = home(upload(OTHER_BOLETA + "Copia cliente"))
+    share(service, order, other, copy)
+    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+    service.set_status(other, Status.LISTA)
+    for rendicion_id in (home(order), other):
+        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
+    confirm(service, "colmena", copy, home(order))
+
+    with pytest.raises(UncomparedExpenseError, match=f"con #{other} en la app"):
+        check(service, "colmena", copy)
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_same_number_follows_the_second_boleta(
+    service: RendicionService, order: DocumentView, other: int, upload: Upload, deleted: bool
+) -> None:
+    """The boleta of the second rendición stays tied to the N° when it goes elsewhere."""
+    share(service, order, other)
+    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+    service.set_status(other, Status.LISTA)
+    for rendicion_id in (home(order), other):
+        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
+    service.set_status(other, Status.ERROR, error_message="x")
+    service.set_status(other, Status.BORRADOR)
+    if deleted:
+        service.delete_rendicion(other)
+        target = home(upload(OTHER_BOLETA))
+    else:
+        target = service.move_document(files_of(service, other)[0], None).id
+    share(service, order, target)
+    confirm(service, "colmena", target, home(order))
+
+    with pytest.raises(PortalError, match="COLMENA-00001"):
+        check(service, "colmena", target)
+
+
+def test_comprobante_is_compared_for_chubb(
+    service: RendicionService, order: DocumentView, other: int, tmp_path: Path
+) -> None:
+    """Colmena's comparison is not Chubb's, which also gets the comprobantes."""
+    share(service, order, other)
+    send(service, "chubb", home(order))
+    confirm(service, "colmena", other, home(order))
+    with pytest.raises(UncomparedExpenseError):
+        check(service, "chubb", other)
+    confirm(service, "chubb", other, home(order))
+    check(service, "chubb", other)
+    pdf = tmp_path / "bono.pdf"
+    pdf.write_bytes(Path(service.repo.get_document(order.id).path).read_bytes() + b"\n%")
+
+    service.attach_file(other, pdf, "bono.pdf", DocRole.BONIFICACION_COLMENA)
+
+    with pytest.raises(UncomparedExpenseError):
+        check(service, "chubb", other)
+    assert service.repo.pair("colmena", other, home(order)).confirmed
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+def test_refusals_say_what_to_do(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> None:
+    """An interrupted send names clear-marker, and nothing suggests going back to borrador."""
+    target = _interrupted(service, order, upload, portal)
+    with pytest.raises(PortalError) as pending:
+        check(service, portal, target)
+    service.move_document(files_of(service, home(order))[0], None)
+    with pytest.raises(PortalError) as gone:
+        check(service, portal, target)
+
+    for refusal in (str(pending.value), str(gone.value)):
+        assert f"clear-marker {home(order)} {portal}" in refusal
+        assert "borrador" not in refusal
+        assert len(refusal) <= 500
+    assert str(gone.value).endswith(f"--allow-duplicate {target}`.")
+
+
+def test_warnings_point_at_what_looks_the_same(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """The screen says when a folio is inside another file, even if it was read as another one."""
+    target = COMPARABLE["two-boletas-sent"](service, order, upload, "colmena")
+
+    warnings = " ".join(service.pair(target, home(order))[1])
+
+    assert "El folio 981" in warnings
+    assert "aparece dentro de" in warnings
+    assert "mismo prestador" in warnings
+
+
+class GuardedColmena(FakeColmenaClient):
+    """A fake Colmena that runs the guard of the browser client."""
+
+    service: RendicionService
+
+    def submit(self, rendicion: RendicionView) -> SubmissionResult:
+        """Check, then send and tie the files."""
+        check(self.service, "colmena", rendicion.id)
+        result = super().submit(rendicion)
+        digests = [d.sha256 for d in rendicion.documents]
+        self.service.repo.set_marker(rendicion.id, "colmena", "final_click", sha256s=digests)
+        return result
+
+
+def test_unattended_pass_leaves_it_pending(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """The pass reports it without touching its status, and sends it after the comparison."""
+    share(service, order, other)
+    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+    service.set_status(other, Status.LISTA)
+    colmena = GuardedColmena(decide=lambda _: StatusResult(PortalState.PENDING))
+    colmena.service = service
+    pipeline = Pipeline(service, colmena, FakeChubbClient())
+
+    first = pipeline.run_once()
+    waiting = service.repo.get_rendicion(other).status
+    confirm(service, "colmena", other, home(order))
+    second = pipeline.run_once()
+
+    assert (first.colmena_submitted, first.uncompared, first.errors) == ([home(order)], [other], [])
+    assert waiting == Status.LISTA
+    assert (second.colmena_submitted, second.uncompared) == ([other], [])
+
+
+def test_console_names_the_ones_to_compare(
+    settings: object, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``run-pipeline`` says which rendiciones wait for a comparison and where to do it."""
+    report = mocker.Mock(uncompared=[2, 5], bank_errors=[], sessions_expired=[], unconfirmed=[])
+    report.as_dict.return_value = {}
+    mocker.patch("rendiciones.pipeline.Pipeline.run_once", return_value=report)
+
+    main(["run-pipeline", "--clients", "fake"])
+
+    assert "compararlas en la app" in (err := capsys.readouterr().err)
+    assert "#2, #5" in err
+
+
+def test_api_compares_and_confirms(client: TestClient, tmp_path: Path) -> None:
+    """The API needs the token of what it showed, and tells which rendiciones are waiting."""
+    from conftest import render_pdf
+
+    ids = []
+    for index, text in enumerate((BOLETA_TEXT, OTHER_BOLETA, fixture_text("orden_medica"))):
+        files = {"files": (f"a{index}.pdf", render_pdf(text), "application/pdf")}
+        body = client.post("/api/uploads", files=files, data={"group": "false"}).json()
+        doc = body["files"][0]["document_id"]
+        ids.append((doc, client.post(f"/api/documents/{doc}/move", json={}).json()["id"]))
+    (_, first), (_, second), (order_id, _) = ids
+    client.post(f"/api/documents/{order_id}/move", json={"rendicion_id": first})
+    digest = client.get(f"/api/rendiciones/{first}").json()["documents"][-1]["sha256"]
+    uses = {"rendicion_ids": [second], "confirmed_sha256": digest}
+    assert client.post(f"/api/documents/{order_id}/uses", json=uses).status_code == 200
+    url = f"/api/rendiciones/{second}/comparisons/{first}"
+
+    seen = client.get(url).json()
+    refused = [client.post(url, json=b).status_code for b in ({}, {"token": "0" * 64})]
+    confirmed = client.post(url, json={"token": seen["token"]})
+
+    assert [s["rendicion_id"] for s in seen["sides"]] == [second, first]
+    assert refused == [422, 409]
+    assert confirmed.json()["comparisons"] == [
+        {"rendicion_id": first, "confirmed": True, "required": False}
+    ]
+    assert client.get(url).json()["confirmed"]
