@@ -61,6 +61,7 @@ export function renderFlow(container, nodes) {
 
 export function eventExtra(ev) {
   if (ev.kind === "dry_run" && ev.detail.portal) return ` en ${accountLabel(ev.detail.portal)}`;
+  if (ev.kind === "consulta_fallida" && ev.detail.message) return ` (${accountLabel(ev.detail.portal)}): ${ev.detail.message}`;
   if (!ev.kind.startsWith("abono_") || !ev.detail.account) return "";
   const who = ` (${accountLabel(ev.detail.account).replace(/^Abono /, "")})`;
   if (!ev.detail.excedente) return who;
