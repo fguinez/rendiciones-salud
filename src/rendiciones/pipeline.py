@@ -38,6 +38,7 @@ from rendiciones.workflow import (
     ACCOUNTS,
     DEFAULT_WORKFLOW,
     NO_LLEGO,
+    NodeState,
     Workflow,
     approved_monto,
 )
@@ -440,7 +441,23 @@ class Pipeline:
 
     # ------------------------------------------------------------------ bank checks
 
-    def _bank_credits(self, since: date) -> list[BankMovement] | None:
+    def _earliest_abono(self) -> date:
+        """Earliest date an unconfirmed transfer of any abono node could have arrived.
+
+        Counts requests still undecided: they may be approved after the cartola was read.
+        """
+        rendiciones = self.repo.list_rendiciones()
+        dates = [utcnow().date()]
+        for node in (ACCOUNTS[key] for key in self.workflow.accounts):
+            if node.insurer is None:
+                continue
+            for rendicion in rendiciones:
+                submitted = ACCOUNTS[node.insurer].submitted_at(rendicion)
+                if submitted is not None and node.state_of(rendicion) != NodeState.APROBADA:
+                    dates.append(submitted.date())
+        return min(dates)
+
+    def _bank_credits(self) -> list[BankMovement] | None:
         """Every wanted abono in the cartola, read once per run (None when unavailable)."""
         if self._bank_cache is not None or self._bank_failed:
             return self._bank_cache
@@ -450,7 +467,7 @@ class Pipeline:
         settings = self.bank_settings
         try:
             self._bank_cache = self.bank.credits(
-                since, lambda d: settings.insurer_of(d) is not None
+                self._earliest_abono(), lambda d: settings.insurer_of(d) is not None
             )
         except Exception:
             self._bank_failed = True
@@ -481,9 +498,8 @@ class Pipeline:
             excedentes[rendicion.id] = monto - (approved_monto(insurer, rendicion) or 0)
         if not waiting:
             return
-        since = min(e.earliest for e, _ in waiting.values())
         try:
-            movements = self._bank_credits(since)
+            movements = self._bank_credits()
         except Exception as exc:
             message = str(exc) if isinstance(exc, BankError) else type(exc).__name__
             if message not in report.bank_errors:
