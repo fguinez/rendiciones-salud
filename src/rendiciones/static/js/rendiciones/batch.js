@@ -114,7 +114,7 @@ function groupCard(r, all) {
   const extended = docs.some((d) => !review.docs.has(d.id));
   const low = r.grouping_confidence < LOW_GROUPING;
   const others = all.filter((g) => g.id !== r.id && isEditable(g));
-  const mergeBtn = isEditable(r) && others.length ? el("button", {
+  const mergeBtn = isEditable(r) && others.length && !r.documents.some(isShared) ? el("button", {
     class: "button ghost small", type: "button", "data-focus-key": `merge-${r.id}`,
     onclick: (e) => openMenu(e.currentTarget, others.map((g) => ({
       label: `#${g.id} · ${tipoLabel(g.tipo_prestacion) || "Sin tipo"}`, hint: plural(g.documents.length, "doc", "docs"),

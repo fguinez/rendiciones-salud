@@ -812,6 +812,7 @@ SHARED_ORDER_CASES = pytest.mark.parametrize(
 )
 
 
+@pytest.mark.usefixtures("order_ocr")
 @SHARED_ORDER_CASES
 def test_colmena_boleta_with_the_order_of_a_live_request(
     service: RendicionService,
@@ -1104,6 +1105,7 @@ def test_chubb_boleta_split_from_a_sent_rendicion(
     assert len(portals.state.posted("/api/refund")) == int(sent)
 
 
+@pytest.mark.usefixtures("order_ocr")
 @SHARED_ORDER_CASES
 def test_chubb_boleta_with_the_order_of_a_live_request(
     service: RendicionService,

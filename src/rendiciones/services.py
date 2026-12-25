@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import BinaryIO
@@ -193,7 +193,14 @@ class RendicionService:
         rendicion = self.repo.get_rendicion(rendicion_id)
         if rendicion.fields_locked:
             return
-        summary = summarize([to_item(d) for d in rendicion.support_documents])
+        docs = rendicion.support_documents
+        items = [to_item(d) for d in docs]
+        if any(d.extraction.fecha for d in docs if not d.is_shared):
+            items = [
+                replace(item, fecha=None) if d.is_shared else item
+                for d, item in zip(docs, items, strict=True)
+            ]
+        summary = summarize(items)
         self.repo.update_fields(
             rendicion_id,
             {

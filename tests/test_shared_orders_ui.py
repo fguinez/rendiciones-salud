@@ -25,7 +25,7 @@ from rendiciones.locking import AutomationLock
 from rendiciones.recognition.rules import RuleBasedClassifier
 from rendiciones.runner import bank_factory, clients_factory
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("order_ocr")]
 
 MIN_CONTRAST = 4.5
 
@@ -248,6 +248,22 @@ def test_shared_order_is_taken_out_of_one_rendicion(page: Page) -> None:
     expect(page.locator("#panel .doc-item")).to_have_count(1)
     page.click('li.row[data-id="2"] .row-main')
     expect(page.locator("#panel")).to_contain_text("orden.pdf")
+
+
+def test_rendiciones_with_a_shared_order_are_not_merged(page: Page) -> None:
+    """Merging would leave the order behind, so it is not offered in the review of an upload."""
+    _share(page)
+
+    page.evaluate(
+        """async () => {
+          const { openBatchReview } = await import("/static/js/rendiciones/batch.js");
+          const { state } = await import("/static/js/rendiciones/store.js");
+          openBatchReview({ docIds: state.items.flatMap((r) => r.documents.map((d) => d.id)) });
+        }"""
+    )
+
+    expect(page.locator("dialog.batch .group")).to_have_count(2)
+    expect(page.get_by_role("button", name="Unir con…")).to_have_count(0)
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])

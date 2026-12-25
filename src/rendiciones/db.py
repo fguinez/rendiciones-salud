@@ -13,6 +13,7 @@ from typing import Any
 
 from rendiciones.config import FILE_MODE
 from rendiciones.domain import (
+    EDITABLE_STATUSES,
     BankPaymentView,
     DocRole,
     DocType,
@@ -21,11 +22,12 @@ from rendiciones.domain import (
     Event,
     Extraction,
     RendicionView,
+    SharedDocumentError,
     Status,
     TipoPrestacion,
     check_transition,
 )
-from rendiciones.sharing import claim_doubt, order_fields_problem
+from rendiciones.sharing import Claim, claim_doubt, order_fields_problem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rendiciones (
@@ -143,6 +145,8 @@ WITH requests AS (
 INSERT OR IGNORE INTO submitted_documents (rendicion_id, portal, request_id, sha256)
 SELECT r.rendicion_id, r.portal, r.request_id, d.sha256
 FROM requests r JOIN documents d ON d.rendicion_id = r.rendicion_id OR d.id IN (
+    SELECT document_id FROM shared_documents u WHERE u.rendicion_id = r.rendicion_id
+) OR d.id IN (
     SELECT j.value FROM events e, json_each(e.detail_json, '$.document_ids') j
     WHERE e.rendicion_id = r.rendicion_id AND e.kind = 'documento_quitado' AND e.id > r.event_id
 )
@@ -369,7 +373,7 @@ class Repository:
             if row is None or row["rendicion_id"] is None:
                 raise NotFoundError(f"documento {doc_id}")
             for rendicion_id in rendicion_ids:
-                self._require(conn, rendicion_id)
+                self._require_still_editable(conn, rendicion_id)
                 self._event(
                     conn, rendicion_id, "orden_compartida", None, None, {"document_id": doc_id}
                 )
@@ -382,11 +386,17 @@ class Repository:
         """Stop using a shared document in one rendición; the others keep it."""
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._require_still_editable(conn, rendicion_id)
             self._hand_over(conn, rendicion_id, doc_id)
             conn.execute(
                 "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id = ?",
                 (doc_id, rendicion_id),
             )
+
+    def _require_still_editable(self, conn: sqlite3.Connection, rendicion_id: int) -> None:
+        """Refuse if a running pass sent the rendición while the file was being read."""
+        if Status(self._require(conn, rendicion_id)["status"]) not in EDITABLE_STATUSES:
+            raise SharedDocumentError(f"La rendición {rendicion_id} ya se envió y no se modificó")
 
     @staticmethod
     def _hand_over(conn: sqlite3.Connection, rendicion_id: int, doc_id: int | None = None) -> None:
@@ -782,13 +792,18 @@ class Repository:
         """
         if other_id == rendicion.id:
             return None
+        senders = self._senders(conn, portal, other_id, request_id)
         sent = {
             str(r["sent_sha"]): self._doc(r) if r["id"] is not None else None
             for r in conn.execute(
-                f"SELECT s.sha256 AS sent_sha, {_DOCUMENT_COLUMNS} "  # noqa: S608
-                "FROM submitted_documents s LEFT JOIN documents ON documents.sha256 = s.sha256 "
-                "WHERE s.portal = ? AND s.rendicion_id = ? AND s.request_id = ?",
-                (portal, other_id, request_id),
+                f"SELECT s.sha256 AS sent_sha, {_DOCUMENT_COLUMNS} FROM ("  # noqa: S608
+                "SELECT sha256 FROM submitted_documents, json_each(?) sender "
+                "WHERE portal = ? AND rendicion_id = sender.value AND request_id = ? "
+                f"UNION SELECT d.sha256 FROM {_USES} uses JOIN documents d "
+                "ON d.id = uses.document_id JOIN json_each(?) sender "
+                "ON sender.value = uses.rendicion_id WHERE ?"
+                ") s LEFT JOIN documents ON documents.sha256 = s.sha256",
+                (json.dumps(senders), portal, request_id, json.dumps(senders), len(senders) > 1),
             )
         }
         orders = {
@@ -796,14 +811,54 @@ class Repository:
             for sha, doc in sent.items()
             if doc is not None and rendicion.id in doc.used_in and order_fields_problem(doc) is None
         }
-        if {d.sha256 for d in rendicion.documents} & (sent.keys() - orders):
+        digests = [d.sha256 for d in rendicion.documents]
+        if set(digests) & (sent.keys() - orders):
             return None
+        current = conn.execute(
+            f"SELECT {_DOCUMENT_COLUMNS} FROM documents "  # noqa: S608
+            "WHERE sha256 IN (SELECT value FROM json_each(?))",
+            (json.dumps(digests),),
+        )
+        own = [*rendicion.documents, *(self._doc(r) for r in current)]
         rest = [doc for sha, doc in sent.items() if sha not in orders]
         return claim_doubt(
-            [d for d in rendicion.documents if d.sha256 not in orders],
-            [doc for doc in rest if doc is not None],
-            sent_complete=None not in rest,
+            Claim(
+                [d for d in own if d.sha256 not in orders],
+                self._fechas(conn, [rendicion.id]) | {rendicion.fecha_atencion},
+            ),
+            Claim(
+                [doc for doc in rest if doc is not None],
+                self._fechas(conn, senders),
+                complete=None not in rest,
+            ),
         )
+
+    @staticmethod
+    def _senders(
+        conn: sqlite3.Connection, portal: str, rendicion_id: int, request_id: str
+    ) -> list[int]:
+        """Every rendición with the same N°, which may have been registered on several by hand."""
+        if not request_id:
+            return [rendicion_id]
+        rows = conn.execute(
+            "SELECT rendicion_id FROM submitted_documents WHERE portal = ? AND request_id = ? "  # noqa: S608
+            f"UNION SELECT id FROM rendiciones WHERE {_REQUEST_COLUMNS[portal]} = ?",
+            (portal, request_id, request_id),
+        )
+        return [int(r[0]) for r in rows]
+
+    @staticmethod
+    def _fechas(conn: sqlite3.Connection, rendicion_ids: Sequence[int]) -> frozenset[date | None]:
+        """Fecha de atención of each rendición; an unknown one if any was deleted."""
+        found = [
+            date.fromisoformat(r[0]) if r[0] else None
+            for r in conn.execute(
+                "SELECT fecha_atencion FROM rendiciones "
+                "WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(rendicion_ids),),
+            )
+        ]
+        return frozenset(found if len(found) == len(rendicion_ids) else [*found, None])
 
     def known_request_ids(self, portal: str) -> set[str]:
         """Request ids already linked to some rendición on ``portal``."""
