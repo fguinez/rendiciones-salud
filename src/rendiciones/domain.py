@@ -220,6 +220,14 @@ class AmountReview:
 
 
 @dataclass(frozen=True)
+class DateReview:
+    """The fecha de atención the user confirmed, and the documents they saw."""
+
+    fecha: date
+    document_ids: frozenset[int]
+
+
+@dataclass(frozen=True)
 class RendicionView:
     """Read model of a rendición handed to portal clients and the API."""
 
@@ -249,6 +257,7 @@ class RendicionView:
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
     amount_review: AmountReview = AmountReview()
+    date_review: DateReview | None = None
 
     @property
     def support_documents(self) -> tuple[DocumentView, ...]:

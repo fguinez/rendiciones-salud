@@ -48,9 +48,11 @@ class ChubbDeadline:
     last_day: date | None = None
     days_left: int | None = None
     date_doubt: str | None = None
-    colmena_before: date | None = None
+    colmena_by: date | None = None  # last day to send it, by Colmena's usual wait
     colmena_wait_days: int | None = None
-    colmena_late: bool = False  # sent now, Colmena's usual answer may come too late
+    colmena_late: bool = False  # that day already went by
+    colmena_hurry: bool = False
+    already_at_chubb: bool = False  # an earlier request there was not rejected
 
     @property
     def label(self) -> str:
@@ -84,9 +86,11 @@ class ChubbDeadline:
             "last_day": self.last_day.isoformat() if self.last_day else None,
             "max_age_days": CHUBB_MAX_AGE_DAYS,
             "date_doubt": self.date_doubt,
-            "colmena_before": self.colmena_before.isoformat() if self.colmena_before else None,
+            "colmena_by": self.colmena_by.isoformat() if self.colmena_by else None,
             "colmena_wait_days": self.colmena_wait_days,
             "colmena_late": self.colmena_late,
+            "colmena_hurry": self.colmena_hurry,
+            "already_at_chubb": self.already_at_chubb,
         }
 
 
@@ -116,10 +120,10 @@ def date_doubt(rendicion: RendicionView) -> str | None:
     docs = [d for d in rendicion.support_documents if d.extraction.doc_type not in PORTAL_RECEIPTS]
     boletas = [d for d in docs if d.extraction.doc_type.is_payment]
     dates = [d.extraction.fecha for d in boletas or docs if d.extraction.fecha]
-    if fecha is None:
+    if fecha is None or _date_confirmed(rendicion):
         return None
     if any(d < fecha for d in dates):
-        return "hay un documento con una fecha anterior"
+        return f"hay {'una boleta' if boletas else 'un documento'} con una fecha anterior"
     if fecha not in dates:
         return None  # typed by the user
     if not boletas:
@@ -128,7 +132,18 @@ def date_doubt(rendicion: RendicionView) -> str | None:
         return "hay una boleta sin fecha"
     if all(_read_with_doubts(d) for d in boletas if d.extraction.fecha == fecha):
         return "se leyó con dudas"
+    if any(_read_with_doubts(d) for d in boletas if d.extraction.fecha != fecha):
+        return "hay otra boleta leída con dudas"
     return None
+
+
+def _date_confirmed(rendicion: RendicionView) -> bool:
+    """Whether the user confirmed this very fecha with these very documents."""
+    review = rendicion.date_review
+    return review is not None and (review.fecha, review.document_ids) == (
+        rendicion.fecha_atencion,
+        frozenset(d.id for d in rendicion.support_documents),
+    )
 
 
 def _read_with_doubts(doc: DocumentView) -> bool:
@@ -147,29 +162,32 @@ def _chubb_has_it(rendicion: RendicionView) -> bool:
 def chubb_deadline(
     rendicion: RendicionView, workflow: Workflow, today: date, colmena_wait: int | None = None
 ) -> ChubbDeadline | None:
-    """Countdown to Chubb, or None when it was already sent there or Chubb is not in the flow."""
+    """Countdown to Chubb, or None when it was already sent there or Chubb is not in the flow.
+
+    The status decides: one taken back to ``borrador`` after Chubb would be sent there again.
+    """
     status = rendicion.status
     if status == Status.ERROR:
         status = rendicion.status_before_error or Status.COLMENA_APROBADA
-    if not workflow.includes("chubb") or status not in BEFORE_CHUBB or _chubb_has_it(rendicion):
+    if not workflow.includes("chubb") or status not in BEFORE_CHUBB:
         return None
+    again = _chubb_has_it(rendicion)
     fecha = rendicion.fecha_atencion
     if fecha is None:
-        return ChubbDeadline(DeadlineState.SIN_FECHA)
+        return ChubbDeadline(DeadlineState.SIN_FECHA, already_at_chubb=again)
     if fecha > today:
-        return ChubbDeadline(DeadlineState.FECHA_FUTURA, fecha)
+        return ChubbDeadline(DeadlineState.FECHA_FUTURA, fecha, already_at_chubb=again)
     last_day = fecha + timedelta(days=CHUBB_MAX_AGE_DAYS)
     days_left = (last_day - today).days
-    before = None
+    by = None
     try:
         check_chubb_date(fecha, today)
     except PortalError:
         state = DeadlineState.VENCIDO
     else:
         if colmena_wait is not None and status in BEFORE_COLMENA:
-            before = last_day - timedelta(days=colmena_wait)
-        hurry = before is not None and (before - today).days <= COLMENA_URGENT_DAYS
-        urgent = days_left <= URGENT_DAYS or hurry
+            by = last_day - timedelta(days=colmena_wait)
+        urgent = days_left <= URGENT_DAYS or _hurry(by, today)
         state = DeadlineState.URGENTE if urgent else DeadlineState.VIGENTE
     return ChubbDeadline(
         state,
@@ -177,7 +195,13 @@ def chubb_deadline(
         last_day,
         days_left,
         date_doubt=date_doubt(rendicion),
-        colmena_before=before,
-        colmena_wait_days=colmena_wait if before else None,
-        colmena_late=before is not None and before <= today,
+        colmena_by=by,
+        colmena_wait_days=colmena_wait if by else None,
+        colmena_late=by is not None and by < today,
+        colmena_hurry=_hurry(by, today),
+        already_at_chubb=again,
     )
+
+
+def _hurry(by: date | None, today: date) -> bool:
+    return by is not None and (by - today).days <= COLMENA_URGENT_DAYS

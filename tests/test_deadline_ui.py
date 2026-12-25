@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 from pytest_mock import MockerFixture
 
 import test_amount_ui as amount_ui
@@ -124,12 +125,89 @@ def test_panel_follows_the_date_with_the_keyboard(page: Page) -> None:
     expect(page.get_by_role("group", name="Hoy es el último día para Chubb")).to_be_visible()
 
 
+def _panel(page: Page, rid: int) -> Locator:
+    page.locator(f'li.row[data-id="{rid}"] .row-main').click()
+    return page.locator("#panel .callout.deadline")
+
+
+def test_doubtful_date_is_confirmed_in_the_panel(page: Page, settings: Settings) -> None:
+    """The row and the panel tell the doubt until the user confirms the date."""
+    with Repository(settings.db_path).connect() as conn:
+        conn.execute("UPDATE documents SET confidence = 0.5 WHERE id = 3")
+    page.reload()
+    row = page.locator('li.row[data-id="3"] .c-deadline')
+    expect(row).to_have_text("Quedan 51 días para Chubb · atención 01/12/2026 (fecha dudosa)")
+    box = _panel(page, 3)
+    expect(box).to_contain_text("Fecha dudosa: se leyó con dudas")
+
+    box.get_by_role("button", name="El 01/12/2026 es correcto").press("Enter")
+
+    expect(row).to_have_text("Quedan 51 días para Chubb · atención 01/12/2026")
+    expect(box).not_to_contain_text("Fecha dudosa")
+    expect(box.get_by_role("button")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("wait", "in_row", "in_panel"),
+    [
+        (0, "", "Colmena suele aprobar el mismo día: envíala a Colmena a más tardar el 30/01/2027"),
+        (50, " · a Colmena a más tardar el 11/12/2026", "aprobar en 50 días o menos: envíala"),
+        (52, " · envíala ya a Colmena", "envíala cuanto antes, puede no alcanzar"),
+    ],
+)
+def test_colmena_suggestion(
+    page: Page, mocker: MockerFixture, wait: int, in_row: str, in_panel: str
+) -> None:
+    """The panel says when to send it to Colmena, and the row too when that makes it urgent."""
+    mocker.patch("rendiciones.deadlines.usual_colmena_wait", return_value=wait)
+
+    page.reload()
+
+    expect(page.locator('li.row[data-id="3"] .c-deadline')).to_have_text(
+        "Quedan 51 días para Chubb · atención 01/12/2026" + in_row
+    )
+    expect(_panel(page, 3)).to_contain_text(in_panel)
+
+
+def test_panel_tells_expired_and_sent_before(page: Page, settings: Settings) -> None:
+    """An expired one says it will not go out; one Chubb may still have says so."""
+    with Repository(settings.db_path).connect() as conn:
+        conn.execute("UPDATE rendiciones SET chubb_submitted_at = '2026-11-02' WHERE id = 2")
+    page.reload()
+
+    box = _panel(page, 2)
+
+    expect(box).to_contain_text("La app ya no la enviará a Chubb. Si la fecha está mal leída")
+    expect(box).to_contain_text("Ya tiene una solicitud en Chubb que no fue rechazada")
+
+
+def test_countdown_changes_at_midnight(page: Page, mocker: MockerFixture) -> None:
+    """A window left open updates the days left when the local day changes."""
+    page.clock.install(time=datetime(2026, 12, 10, 23, 50, tzinfo=ZoneInfo("America/Santiago")))
+    page.reload()
+    row = page.locator('li.row[data-id="1"] .c-deadline')
+    expect(row).to_contain_text("Quedan 9 días para Chubb")
+    mocker.patch("rendiciones.deadlines.local_today", return_value=TODAY + timedelta(days=1))
+
+    page.clock.run_for(5 * 60_000)
+    expect(row).to_contain_text("Quedan 9 días para Chubb")
+    page.clock.run_for(10 * 60_000)
+
+    expect(row).to_contain_text("Quedan 8 días para Chubb")
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_countdown_is_readable(page: Page, scheme: Literal["light", "dark"]) -> None:
+def test_countdown_is_readable(
+    page: Page, settings: Settings, scheme: Literal["light", "dark"]
+) -> None:
     """Every state reaches 4.5:1, has an icon besides the colour and fits at 320 px."""
+    repo = Repository(settings.db_path)
+    repo.update_fields(3, {"fecha_atencion": date(2026, 12, 20)}, lock=True)
+    page.reload()
+    expect(page.locator(".c-deadline.fecha_futura")).to_have_count(1)
     page.emulate_media(color_scheme=scheme, reduced_motion="reduce")
     ratios = {}
-    for rid in (1, 2, 3):
+    for rid in DATES:
         page.set_viewport_size({"width": 1366, "height": 800})
         row = f'li.row[data-id="{rid}"] .c-deadline'
         page.click(f'li.row[data-id="{rid}"] .row-main')

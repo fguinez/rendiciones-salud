@@ -146,6 +146,19 @@ export async function confirmAmount(r) {
   toast(`Monto de #${r.id} confirmado`, "ok");
 }
 
+/** Record the doubtful fecha on screen as checked; the server refuses it if it has changed since. */
+export async function confirmDate(r) {
+  try {
+    await api("POST", `/api/rendiciones/${r.id}/confirm-date`, { fecha_atencion: r.fecha_atencion });
+  } catch (err) {
+    failed(err);
+    await refresh();
+    return;
+  }
+  await refreshOne(r.id);
+  toast(`Fecha de #${r.id} confirmada`, "ok");
+}
+
 const INVERSE = { lista: "borrador", borrador: "lista" };
 
 /** Change the status of several rendiciones, offering undo; returns the ids that changed. */

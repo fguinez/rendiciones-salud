@@ -15,6 +15,7 @@ from rendiciones.config import FILE_MODE
 from rendiciones.domain import (
     AmountReview,
     BankPaymentView,
+    DateReview,
     DocRole,
     DocType,
     DocumentEdit,
@@ -371,11 +372,13 @@ class Repository:
                 "SELECT * FROM bank_payments WHERE rendicion_id = ?", (rendicion_id,)
             ).fetchall()
             reviews = self._amount_reviews(conn, rendicion_id)
+            dates = self._date_reviews(conn, rendicion_id)
         return self._rendicion(
             row,
             [self._doc(d) for d in docs],
             {p["account"]: self._payment(p) for p in payments},
             reviews.get(rendicion_id),
+            dates.get(rendicion_id),
         )
 
     def list_rendiciones(self, status: Status | None = None) -> list[RendicionView]:
@@ -392,6 +395,7 @@ class Repository:
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
             reviews = self._amount_reviews(conn)
+            dates = self._date_reviews(conn)
         by_rid: dict[int, list[DocumentView]] = {}
         for d in docs:
             by_rid.setdefault(int(d["rendicion_id"]), []).append(self._doc(d))
@@ -404,6 +408,7 @@ class Repository:
                 by_rid.get(int(r["id"]), []),
                 paid.get(int(r["id"]), {}),
                 reviews.get(int(r["id"])),
+                dates.get(int(r["id"])),
             )
             for r in rows
         ]
@@ -560,6 +565,21 @@ class Repository:
             for r in rows
         ]
 
+    def colmena_waits(self, limit: int = 20) -> list[tuple[datetime, datetime]]:
+        """(submitted, resolved) times of the latest requests that Colmena approved."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT colmena_submitted_at, colmena_resolved_at FROM rendiciones "
+                "WHERE colmena_resolved_at >= colmena_submitted_at "
+                "AND json_extract(colmena_result_json, '$.outcome') = 'approved' "
+                "ORDER BY colmena_resolved_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            (datetime.fromisoformat(submitted), datetime.fromisoformat(resolved))
+            for submitted, resolved in rows
+        ]
+
     # ----------------------------------------------------------- submission markers
 
     def get_marker(self, rendicion_id: int, portal: str) -> SubmissionMarker | None:
@@ -622,21 +642,6 @@ class Repository:
         return {str(r["rid"]) for r in rows} | {str(r["request_id"]) for r in markers}
 
     # -------------------------------------------------------------- bank payments
-
-    def colmena_waits(self, limit: int = 20) -> list[tuple[datetime, datetime]]:
-        """(submitted, resolved) times of the latest requests that Colmena approved."""
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT colmena_submitted_at, colmena_resolved_at FROM rendiciones "
-                "WHERE colmena_resolved_at >= colmena_submitted_at "
-                "AND json_extract(colmena_result_json, '$.outcome') = 'approved' "
-                "ORDER BY colmena_resolved_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [
-            (datetime.fromisoformat(submitted), datetime.fromisoformat(resolved))
-            for submitted, resolved in rows
-        ]
 
     def set_bank_payment(
         self,
@@ -815,6 +820,28 @@ class Repository:
         return reviews
 
     @staticmethod
+    def _date_reviews(
+        conn: sqlite3.Connection, rendicion_id: int | None = None
+    ) -> dict[int, DateReview]:
+        """Last fecha de atención confirmed; correcting a document's fecha voids it."""
+        rows = conn.execute(
+            "SELECT rendicion_id, kind, detail_json FROM events "
+            "WHERE kind IN ('fecha_confirmada', 'documento_editado') "
+            "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
+            (rendicion_id, rendicion_id),
+        ).fetchall()
+        reviews: dict[int, DateReview] = {}
+        for row in rows:
+            rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
+            if row["kind"] == "fecha_confirmada":
+                reviews[rid] = DateReview(
+                    date.fromisoformat(detail["fecha"]), frozenset(detail["document_ids"])
+                )
+            elif "fecha" in detail["fields"]:
+                reviews.pop(rid, None)
+        return reviews
+
+    @staticmethod
     def _payment(row: sqlite3.Row) -> BankPaymentView:
         return BankPaymentView(
             account=str(row["account"]),
@@ -833,6 +860,7 @@ class Repository:
         docs: list[DocumentView],
         payments: dict[str, BankPaymentView] | None = None,
         amount_review: AmountReview | None = None,
+        date_review: DateReview | None = None,
     ) -> RendicionView:
         return RendicionView(
             id=int(row["id"]),
@@ -865,6 +893,7 @@ class Repository:
             documents=tuple(docs),
             bank_payments=payments or {},
             amount_review=amount_review or AmountReview(),
+            date_review=date_review,
         )
 
 

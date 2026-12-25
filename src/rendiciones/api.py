@@ -54,6 +54,7 @@ from rendiciones.runner import (
 from rendiciones.rut import normalize as normalize_rut
 from rendiciones.services import (
     AmountNotConfirmedError,
+    DateNotConfirmedError,
     NotEditableError,
     RendicionService,
     amount_confirmed,
@@ -109,6 +110,12 @@ class ConfirmAmountPayload(BaseModel):
     """Monto the user saw and confirmed."""
 
     monto: int = Field(ge=0)
+
+
+class ConfirmDatePayload(BaseModel):
+    """Fecha de atención the user saw and confirmed."""
+
+    fecha_atencion: date
 
 
 class RestoreGroupingPayload(BaseModel):
@@ -370,7 +377,8 @@ def create_app(
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @app.exception_handler(AmountNotConfirmedError)
-    async def _amount_not_confirmed(_: Request, exc: AmountNotConfirmedError) -> JSONResponse:
+    @app.exception_handler(DateNotConfirmedError)
+    async def _not_confirmed(_: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(CredentialStoreError)
@@ -459,6 +467,11 @@ def create_app(
     def confirm_amount(rendicion_id: int, payload: ConfirmAmountPayload) -> dict[str, Any]:
         """Confirm a monto that may add up several boletas, needed to mark it ``lista``."""
         return view(service.confirm_amount(rendicion_id, payload.monto))
+
+    @app.post("/api/rendiciones/{rendicion_id}/confirm-date")
+    def confirm_date(rendicion_id: int, payload: ConfirmDatePayload) -> dict[str, Any]:
+        """Confirm a doubtful fecha de atención; only its warning changes."""
+        return view(service.confirm_date(rendicion_id, payload.fecha_atencion))
 
     @app.put("/api/rendiciones/{rendicion_id}/grouping")
     def restore_grouping(rendicion_id: int, payload: RestoreGroupingPayload) -> dict[str, Any]:

@@ -278,8 +278,10 @@ def _print_chubb_deadlines(settings: Settings, repo: Repository) -> None:
             parts.append(f"fecha dudosa: {deadline.date_doubt}")
         if deadline.colmena_late:
             parts.append("con lo que suele demorar Colmena, puede no alcanzar")
-        elif deadline.colmena_before:
-            parts.append(f"enviar a Colmena antes del {deadline.colmena_before.isoformat()}")
+        elif deadline.colmena_by:
+            parts.append(f"enviar a Colmena a más tardar el {deadline.colmena_by.isoformat()}")
+        if deadline.already_at_chubb:
+            parts.append("ya tiene una solicitud en Chubb")
         print(f"#{rendicion_id:<4} " + " · ".join(parts))
 
 

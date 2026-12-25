@@ -11,6 +11,7 @@ from typing import BinaryIO
 
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import Repository
+from rendiciones.deadlines import date_doubt
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -34,6 +35,10 @@ class NotEditableError(ValueError):
 
 class AmountNotConfirmedError(ValueError):
     """Raised when a monto that may add up several boletas needs the user's confirmation."""
+
+
+class DateNotConfirmedError(ValueError):
+    """Raised when the fecha being confirmed is no longer the rendición's."""
 
 
 @dataclass
@@ -295,6 +300,21 @@ class RendicionService:
         if amount_needs_confirmation(rendicion):
             detail = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
             self.repo.add_event(rendicion_id, "monto_confirmado", detail)
+        return self.repo.get_rendicion(rendicion_id)
+
+    def confirm_date(self, rendicion_id: int, fecha: date) -> RendicionView:
+        """Record that the user checked ``fecha``, the one they saw, against the documents."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.fecha_atencion != fecha:
+            raise DateNotConfirmedError(
+                f"La fecha de la rendición {rendicion_id} cambió: revísala y vuelve a confirmarla"
+            )
+        if date_doubt(rendicion) is not None:
+            detail = {
+                "fecha": fecha.isoformat(),
+                "document_ids": sorted(d.id for d in rendicion.support_documents),
+            }
+            self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
         return self.repo.get_rendicion(rendicion_id)
 
     def restore_grouping(self, rendicion_id: int, confidence: float, reason: str) -> RendicionView:
