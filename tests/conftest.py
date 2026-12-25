@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 from reportlab.pdfgen import canvas
 
 from rendiciones.api import create_app
@@ -43,6 +44,15 @@ def render_pdf(text: str) -> bytes:
 def pdf_of() -> PdfFactory:
     """Build the PDF bytes of a text fixture by name."""
     return lambda name: render_pdf(fixture_text(name))
+
+
+@pytest.fixture
+def order_ocr(mocker: MockerFixture) -> None:
+    """Tesseract that reads the orden médica in any image; embedded text is still real."""
+    mocker.patch("rendiciones.recognition.text.tesseract_path", return_value="/x/tesseract")
+    mocker.patch(
+        "rendiciones.recognition.text.ocr_image", return_value=fixture_text("orden_medica")
+    )
 
 
 @pytest.fixture

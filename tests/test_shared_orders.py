@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import re
+import shutil
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from pypdfium2 import PdfDocument
 from pytest_mock import MockerFixture
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -33,6 +36,8 @@ from rendiciones.pipeline import Portal, record_submission
 from rendiciones.recognition.order_check import order_file_problem
 from rendiciones.services import NotEditableError, RendicionService
 from rendiciones.storage import UploadError
+
+pytestmark = pytest.mark.usefixtures("order_ocr")
 
 PORTALS = ["colmena", "chubb"]
 PDF = "application/pdf"
@@ -212,13 +217,16 @@ def test_sharing_needs_another_existing_rendicion(
     assert service.repo.get_document(order.id).used_in == (home(order), other)
 
 
-def _pages_pdf(path: Path, pages: list[str], *, picture: bool = False) -> Path:
+Draw = Callable[[canvas.Canvas], object]
+
+
+def _pages_pdf(path: Path, pages: list[str], draw: Draw | None = None) -> Path:
     pdf = canvas.Canvas(str(path), invariant=True)
     for text in pages:
         for index, line in enumerate(text.splitlines()):
             pdf.drawString(40, 800 - 16 * index, line)
-        if picture:
-            pdf.drawImage(ImageReader(Image.new("RGB", (50, 50), "red")), 40, 100)
+        if draw:
+            draw(pdf)
         pdf.showPage()
     pdf.save()
     return path
@@ -228,50 +236,97 @@ def _pages_pdf(path: Path, pages: list[str], *, picture: bool = False) -> Path:
     ("pages", "reason"),
     [
         ([ORDER_TEXT, BOLETA_TEXT], "menciona montos"),
-        ([ORDER_TEXT, ""], "no se pudo leer completo"),
         ([ORDER_TEXT] * 6, "no se pudo leer completo"),
-        ([ORDER_TEXT + "Copago pendiente"], "menciona montos"),
-        ([ORDER_TEXT + "Total 28000"], "menciona montos"),
-        ([ORDER_TEXT + "Consulta 28.000"], "menciona montos"),
-        ([fixture_text("informe_examen")], "no se reconoce como orden médica"),
+        ([fixture_text("informe_examen")], "menciona montos|no se reconoce"),
+        ([ORDER_TEXT + "Folio: A-981"], "N° de folio"),
         ([ORDER_TEXT, ORDER_TEXT], None),
     ],
-    ids=["boleta", "blank", "long", "copago", "total", "amount", "informe", "order"],
+    ids=["boleta", "long", "informe", "folio", "order"],
 )
 def test_order_file_is_read_whole(
     tmp_path: Path, mocker: MockerFixture, pages: list[str], reason: str | None
 ) -> None:
-    """Every page must be legible, of an order, and free of any trace of a payment."""
-    mocker.patch("rendiciones.recognition.text.tesseract_path", return_value=None)
+    """Every page must be of an order, without a folio or any trace of a payment."""
+    mocker.patch("rendiciones.recognition.text.ocr_image", side_effect=lambda _: "." * 40)
 
     problem = order_file_problem(_pages_pdf(tmp_path / "orden.pdf", pages), PDF)
 
-    assert (reason in problem) if reason and problem else problem is reason
+    assert problem is None if reason is None else re.search(reason, problem or "")
 
 
 @pytest.mark.parametrize(
-    ("seen", "reason"),
+    "line",
     [
-        (None, "no se pudo leer completo"),
-        ("borroso", "no se pudo leer completo"),
-        (BOLETA_TEXT, "menciona montos"),
-        (ORDER_TEXT, None),
+        "Copago pendiente",
+        "Total 28000",
+        "Consulta 28.000",
+        "Consulta 28.000.-",
+        "Consulta 28.000,00",
+        "Consulta 28,000",
+        "Consulta 28 000",
+        "Consulta 28'000",
+        "Consulta 28000",
+        "BOLETAELECTRONICA 981",
+        "B O L E T A",
+        "BOLE\nTA",
+        "B0LETA",
+        "TOTALAPAGAR",
+        "Ticket 981",
+        "Cancelado en efectivo",
     ],
-    ids=["no-ocr", "blurry", "boleta", "order"],
+)
+def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
+    """Amounts and payment words count however they are written, spaced or misread."""
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT + line])
+
+    assert "menciona montos" in (order_file_problem(path, PDF) or "")
+
+
+def _picture(pdf: canvas.Canvas, size: int = 300) -> None:
+    pdf.drawImage(ImageReader(Image.new("RGB", (50, 50), "white")), 40, 100, size, size)
+
+
+@pytest.mark.parametrize(
+    ("reads", "reason"),
+    [
+        ([ORDER_TEXT, "borroso"], "no se pudo leer completo"),
+        (["borroso"], "no se pudo leer completo"),
+        ([ORDER_TEXT, BOLETA_TEXT], "menciona montos"),
+        ([ORDER_TEXT, ORDER_TEXT, "BOLETA ELECTRONICA", "", ""], "menciona montos"),
+        ([ORDER_TEXT, ORDER_TEXT, "", "", "$ 11'111"], None),
+    ],
+    ids=["blurry-picture", "blurry-page", "boleta", "sideways-boleta", "order"],
 )
 def test_picture_inside_a_pdf_is_read_too(
-    tmp_path: Path, mocker: MockerFixture, seen: str | None, reason: str | None
+    tmp_path: Path, mocker: MockerFixture, reads: list[str], reason: str | None
 ) -> None:
-    """A boleta pasted as a picture next to the text of an order is not missed."""
-    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT], picture=True)
-    mocker.patch(
-        "rendiciones.recognition.text.tesseract_path", return_value="/x/tesseract" if seen else None
-    )
-    mocker.patch("rendiciones.recognition.text.ocr_image", return_value=seen)
+    """The page, each large picture in it and the page turned around are all read."""
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT], _picture)
+    mocker.patch("rendiciones.recognition.text.ocr_image", side_effect=[*reads, "", "", ""])
 
     problem = order_file_problem(path, PDF)
 
-    assert (reason in problem) if reason and problem else problem is reason
+    assert problem is None if reason is None else reason in (problem or "")
+
+
+def test_form_field_is_refused(tmp_path: Path) -> None:
+    """What a PDF holds in fields or notes is not in its text, so it is not accepted."""
+
+    def field(pdf: canvas.Canvas) -> None:
+        pdf.acroForm.textfield(name="x", value="BOLETA", x=40, y=100)
+
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT], field)
+
+    assert "sin formularios ni notas" in (order_file_problem(path, PDF) or "")
+
+
+def test_nothing_is_shared_without_tesseract(tmp_path: Path, mocker: MockerFixture) -> None:
+    """Embedded text alone cannot tell what else the page shows."""
+    mocker.patch("rendiciones.recognition.text.tesseract_path", return_value=None)
+
+    problem = order_file_problem(_pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT]), PDF)
+
+    assert "Tesseract" in (problem or "")
 
 
 def test_unreadable_file_is_refused(tmp_path: Path) -> None:
@@ -403,7 +458,7 @@ def test_another_boleta_with_the_same_order_can_be_sent(
     ("text", "reason"),
     [
         (BOLETA_TEXT + "Copia cliente", "mismo folio"),
-        (BOLETA_TEXT.replace("000981", "000982"), "misma fecha y monto"),
+        (BOLETA_TEXT.replace("000981", "000982"), "misma fecha"),
         (OTHER_BOLETA.replace("N° 000982", ""), "falta el folio de una boleta de esta"),
         (fixture_text("receta"), "no tiene una boleta propia"),
     ],
@@ -454,6 +509,123 @@ def test_boleta_labelled_as_another_document_still_counts(
 
     with pytest.raises(PortalError, match="mismo folio"):
         check(service, portal, other)
+
+
+MISREAD = BOLETA_TEXT.replace("000981", "000987").replace("24.000", "74.000")
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+def test_misread_copy_is_blocked_by_its_fecha(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str
+) -> None:
+    """A second photo with folio and monto misread, corrected in the form, is not sent."""
+    target = home(upload(MISREAD))
+    share(service, order, target)
+    service.edit(target, monto=24000)
+    send(service, portal, home(order))
+
+    with pytest.raises(PortalError, match="misma fecha"):
+        check(service, portal, target)
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("corrected", ["own", "sent"])
+def test_fecha_corrected_in_the_rendicion_counts(
+    service: RendicionService,
+    order: DocumentView,
+    upload: Upload,
+    other: int,
+    portal: str,
+    corrected: str,
+) -> None:
+    """The fecha that was claimed is compared, not only the one read from the file."""
+    fecha = date(2026, 10, 3) if corrected == "own" else date(2026, 10, 10)
+    share(service, order, other)
+    service.edit(other if corrected == "own" else home(order), fecha_atencion=fecha)
+    send(service, portal, home(order))
+
+    with pytest.raises(PortalError, match="misma fecha"):
+        check(service, portal, other)
+
+
+@pytest.mark.parametrize("sent_side", [False, True])
+def test_folio_of_a_mistyped_boleta_is_compared(
+    service: RendicionService, order: DocumentView, upload: Upload, other: int, sent_side: bool
+) -> None:
+    """A copy typed as another document and without monto still shows its folio."""
+    first = home(order)
+    boleta = service.repo.get_document(files_of(service, first)[0])
+    copy = upload(BOLETA_TEXT + "Copia cliente")
+    extra = upload(OTHER_BOLETA.replace("000982", "000990").replace("10/10", "11/10"))
+    hidden = DocumentEdit.build(doc_type=DocType.INFORME_EXAMEN, monto=None)
+    service.edit_document(boleta.id if sent_side else copy.id, hidden)
+    service.move_document(extra.id, first)
+    service.move_document(copy.id, other)
+    share(service, order, other)
+    send(service, "colmena", first)
+
+    with pytest.raises(PortalError, match="mismo folio"):
+        check(service, "colmena", other)
+
+
+def test_same_number_on_two_rendiciones_covers_both_boletas(
+    service: RendicionService, order: DocumentView, other: int, upload: Upload
+) -> None:
+    """A N° registered by hand on two rendiciones ties the boletas of both to it."""
+    copy = home(upload(OTHER_BOLETA + "Copia cliente"))
+    share(service, order, other, copy)
+    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+    service.set_status(other, Status.LISTA)
+    for rendicion_id in (home(order), other):
+        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
+
+    with pytest.raises(PortalError, match="mismo folio"):
+        check(service, "colmena", copy)
+
+
+def test_boleta_corrected_during_a_pass_is_compared_as_corrected(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """The guard reads the boletas again: the pass loaded them before the correction."""
+    copy = upload(OTHER_BOLETA)
+    share(service, order, home(copy))
+    send(service, "colmena", home(order))
+    stale = service.repo.get_rendicion(home(copy))
+    service.edit_document(copy.id, DocumentEdit.build(folio="000981"))
+
+    found = service.repo.earlier_requests("colmena", stale)
+
+    assert "mismo folio" in found[0].order_doubt
+
+
+def test_rendicion_sent_while_the_file_is_read_gets_nothing(
+    service: RendicionService, order: DocumentView, other: int, mocker: MockerFixture
+) -> None:
+    """The status is checked again when the order is added, after the slow reading."""
+
+    def sent_meanwhile(*_: object) -> None:
+        service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+        service.set_status(other, Status.LISTA)
+        record_submission(service, other, Portal.COLMENA, "COLMENA-00001")
+
+    mocker.patch("rendiciones.services.order_file_problem", side_effect=sent_meanwhile)
+
+    with pytest.raises(SharedDocumentError, match="ya se envió"):
+        share(service, order, other)
+
+    assert not service.repo.get_document(order.id).is_shared
+
+
+def test_shared_order_does_not_change_the_fecha(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """The fecha of the order is not the one of the atención it is added to."""
+    unknown = upload(OTHER_BOLETA)
+    service.edit_document(unknown.id, DocumentEdit.build(doc_type=DocType.OTRO))
+
+    share(service, order, home(unknown))
+
+    assert service.repo.get_rendicion(home(unknown)).fecha_atencion == date(2026, 10, 10)
 
 
 @pytest.mark.parametrize("portal", PORTALS)
@@ -597,3 +769,17 @@ def test_api_requires_the_confirmed_file(client: TestClient, sha256: str | None)
     body = {"rendicion_ids": [1], "confirmed_sha256": sha256}
 
     assert client.post("/api/documents/1/uses", json=body).status_code == 422
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract no instalado")
+@pytest.mark.parametrize(("text", "shared"), [(ORDER_TEXT, True), (BOLETA_TEXT, False)])
+def test_scanned_file_is_read_with_tesseract(
+    tmp_path: Path, mocker: MockerFixture, text: str, shared: bool
+) -> None:
+    """With the real OCR, a scanned order is accepted and a scanned boleta is not."""
+    mocker.stopall()
+    pdf = PdfDocument(render_pdf(text))
+    path = tmp_path / "scan.png"
+    pdf[0].render(scale=2).to_pil().save(path)
+
+    assert (order_file_problem(path, "image/png") is None) is shared

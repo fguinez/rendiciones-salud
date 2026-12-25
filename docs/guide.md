@@ -175,12 +175,17 @@ Una boleta nunca se comparte. La app relee el archivo y lo rechaza si:
 
 - no está marcado como orden médica, o al leerlo no se reconoce como tal;
 - tiene monto o folio, o menciona montos, un pago o una boleta en cualquier página;
-- no se puede leer completo: alguna página sin texto legible o más de 5 páginas. Una foto, o un
-  PDF con imágenes, necesita Tesseract.
+- no se puede leer completo: alguna página o imagen grande sin texto legible, formularios o notas
+  dentro del PDF, o más de 5 páginas;
+- no está instalado Tesseract, que hace la lectura (tarda unos segundos por página).
+
+Ante la duda rechaza: una foto torcida o borrosa de una orden válida puede no pasar. En ese caso
+sube un escaneo más nítido.
 
 Al enviar, el resto de la protección sigue igual. Si otra rendición ya se envió con esa orden,
-esta sale solo cuando sus boletas son claramente otras: todas tienen folio, ningún folio se
-repite y difieren en la fecha o el monto. Si falta un dato, o la rendición que se envió ya no
+esta sale solo cuando sus boletas son claramente otras: todas tienen folio y fecha, y no se repite
+ningún folio ni ninguna fecha (tampoco la fecha de atención de la rendición). Un monto distinto no
+basta. Dos boletas del mismo día con la misma orden van mejor en una sola rendición. Si falta un dato, o la rendición que se envió ya no
 conserva sus boletas, queda en `error` y explica por qué, salvo que el portal muestre rechazada
 la solicitud anterior. Corrige los datos o, si de verdad son cobros distintos, usa
 `--allow-duplicate ID`. La comparación usa los datos guardados de cada boleta: revísalos.
