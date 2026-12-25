@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date
+from itertools import chain
 
 from rendiciones import rut as rutlib
-from rendiciones.domain import DocType, Extraction, TipoPrestacion
+from rendiciones.domain import PAYMENT_TYPES, DocType, Extraction, TipoPrestacion
 from rendiciones.recognition.base import RecognitionInput
 
 MONTHS = {
@@ -92,14 +93,25 @@ DOC_TYPE_RULES: dict[DocType, list[tuple[str, float]]] = {
     ],
 }
 
+# Keywords found inside unrelated words are bounded; the rest also match in compounds.
 PRESTACION_RULES: list[tuple[TipoPrestacion, str]] = [
-    (TipoPrestacion.HOSPITALIZACION, r"HOSPITALIZACION|DIA CAMA|PABELLON|EGRESO HOSPITAL"),
-    (TipoPrestacion.LENTES, r"\bLENTES\b|OPTICA|CRISTALES|MARCO OPTICO|LENTE DE CONTACTO"),
-    (TipoPrestacion.DENTAL, r"DENTAL|ODONTOLOG|DENTISTA|ENDODONCIA|ORTODONCIA|PROFILAXIS"),
+    (
+        TipoPrestacion.HOSPITALIZACION,
+        r"HOSPITALIZACION|(?<![A-Z])DIA CAMA|PABELLON|EGRESO HOSPITAL",
+    ),
+    (
+        TipoPrestacion.LENTES,
+        r"\bLENTES\b|(?<![A-Z])OPTICA|CRISTALES|MARCO OPTICO|LENTE DE CONTACTO",
+    ),
+    (
+        TipoPrestacion.DENTAL,
+        r"(?<!ACCI)(?<!OCCI)(?<!INCI)(?<!SCEN)DENTAL|ODONTOLOG|DENTISTA|ENDODONCIA|"
+        r"ORTODONCIA|PROFILAXIS",
+    ),
     (
         TipoPrestacion.OTROS_PROFESIONALES,
         r"KINESIOLOG|KINESITERAPIA|PSICOLOG|PSICOTERAPIA|FONOAUDIOLOG|NUTRICIONIST|"
-        r"TERAPIA OCUPACIONAL|MATRONA",
+        r"TERAPIA OCUPACIONAL|(?<![A-Z])MATRONA",
     ),
     (
         TipoPrestacion.IMAGENOLOGIA,
@@ -108,7 +120,7 @@ PRESTACION_RULES: list[tuple[TipoPrestacion, str]] = [
     ),
     (
         TipoPrestacion.EXAMENES_LABORATORIO,
-        r"LABORATORIO|HEMOGRAMA|GLICEMIA|PERFIL LIPIDICO|PERFIL BIOQUIMICO|ORINA|"
+        r"LABORATORIO|HEMOGRAMA|GLICEMIA|PERFIL LIPIDICO|PERFIL BIOQUIMICO|(?<![A-Z])ORINAS?\b|"
         r"\bTSH\b|CREATININA|COLESTEROL|EXAMEN(ES)? DE SANGRE",
     ),
     (
@@ -125,8 +137,49 @@ DATE_ISO_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 DATE_TEXT_RE = re.compile(r"(\d{1,2})\s+DE\s+([A-Z]+)\s+(?:DE|DEL)\s+(\d{4})")
 AMOUNT_RE = re.compile(r"\$\s*:?\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?")
 BARE_AMOUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+)(?![\d.,]|\s?-)")
-FOLIO_RE = re.compile(
-    r"(?:FOLIO|BOLETA|FACTURA)?\s*(?:N\s?[°ºO]|NRO\.?|NUMERO|FOLIO)\s*[:.]?\s*(\d{1,12})\b"
+# "N°", "Nº" (NFKD turns it into "NO"), "Nro.", "Número".
+_NUMBER_MARK = r"(?:N\s?[°O]|NRO|NUMERO)\s*\.?"
+# A document number: thousands dots allowed; never the start of a RUT, a date or an amount.
+_FOLIO_NUMBER = (
+    r"(\d{1,3}(?:\.\d{3})+|\d{1,12})(?!\d|[.,]\d)"
+    r"(?!(?<=\d{3}[\d.]\d{3})\s?-\s?[\dK]\b)"
+    r"(?!(?<!\d{3})[/-]\d{1,2}[/-]|-\d{2}-\d{2}\b)"
+    rf"(?!\s+DE\s+(?:{'|'.join(MONTHS)}))"
+)
+# Health words only extend a title on its own line: below it they start another field.
+_TITLE_WORDS = (
+    r"(?:[\s()]*(?:DE|Y|O|NO|VENTAS?|SERVICIOS?|HONORARIOS?|PRESTACION|ELECTRONICAS?|"
+    r"AFECTAS?|EXENTAS?|TERCEROS|PROFESIONALES|BOLETA|FACTURA)"
+    r"|[ ()]*(?:MEDIC[AO]S?|ATENCION|CLINICAS?))*[\s():|,./•-]*"
+)
+# A number tied to the document's own label: "FOLIO 1", "BOLETA ELECTRONICA N° 1", "N° BOLETA 1".
+LABELLED_FOLIO_RE = re.compile(
+    rf"(?<![A-Z])(?:FOLIO(?! (?:DE )?ATENCION| ?\n\d+ [A-Z]){_TITLE_WORDS}(?:{_NUMBER_MARK})?"
+    rf"|(?:BOLETA|FACTURA){_TITLE_WORDS}{_NUMBER_MARK}"
+    rf"|{_NUMBER_MARK}\s*(?:DE\s+)?(?:FOLIO|BOLETA|FACTURA){_TITLE_WORDS})"
+    rf"\s*[:.]?\s*{_FOLIO_NUMBER}"
+)
+OTHER_DOCUMENT_HINT = re.compile(
+    r"(?<![A-Z])(?:ANULA|REEMPLAZA|MODIFICA|REF|REFERENCIA|ASOCIAD[AO])\W*(?:A\s+)?(?:LA\s+)?$"
+)
+# Last resort: any "N° <digits>", accepted only where ``_is_document_number`` says so.
+NUMBER_RE = re.compile(rf"(?<![A-Z]){_NUMBER_MARK}\s*:?\s*{_FOLIO_NUMBER}")
+OWN_NUMBER_LABEL = re.compile(r"(?<![A-Z])(?:DOCUMENTO|COMPROBANTE|RECIBO|TICKET)\s*:?\s*$")
+OTHER_NUMBER_LABEL = re.compile(
+    r"(?<![A-Z])(?:PRESUPUESTO|PROGRAMA|COTIZACION|ORDEN|RECETA|INFORME|BONO|EXAMEN|"
+    r"MEDIC[AO]|ATENCION|BONIFICACION)\s*:?\s*$"
+)
+IDENTITY_HINT = re.compile(r"IDENTI|CEDULA|(?<![A-Z])RUT(?![A-Z])")
+AFTER_RUT_OR_DATE_RE = re.compile(r"(?:-\s?[\dK]|[/-]\d{2,4})\s*$")
+AFTER_NUMBER_RE = re.compile(
+    r"(?:-\d)?\s*\|?\s*$|\s*[|;-]?\s*(?:BOLETA|FACTURA|FECHA|R\.?U\.?T|S\.?I\.?I|"
+    r"EMISION|EMITID|ORIGINAL|COPIA|"
+    r"\d{1,2}[/-]\d{1,2}[/-])"
+)
+ADDRESS_LINE = re.compile(
+    r"(?<![A-Z])(?:AV|AVDA|AVENIDA|CALLE|PASAJE|PSJE|DIRECCION|DOMICILIO|CASA MATRIZ|SUCURSAL|"
+    r"CAMINO|PISO|OF|OFICINA|DEPTO|DEPARTAMENTO|LOCAL|TORRE|FONO|TELEFONOS?|TEL|CELULAR|FAX|"
+    r"WHATSAPP|RES|RESOLUCION)(?![A-Z])"
 )
 PATIENT_HINT = re.compile(
     r"PACIENTE|BENEFICIARIO|AFILIADO|RECEPTOR|SENOR\(?ES\)?|CLIENTE|TITULAR|ASEGURADO"
@@ -134,7 +187,16 @@ PATIENT_HINT = re.compile(
 PROVIDER_LABEL_RE = re.compile(
     r"^\s*(?:RAZON SOCIAL|EMISOR|PRESTADOR|PROFESIONAL|INSTITUCION)\s*:\s*(.+)"
 )
-DATE_LABELS = re.compile(r"FECHA\s+(?:DE\s+)?(?:ATENCION|PRESTACION|EMISION)|FECHA\s*:")
+_FECHA = r"(?<![A-Z])(?<!PROXIMA )(?<!PROX\. )(?<!NUEVA )(?<!SIGUIENTE )FECHA(?![A-Z])"
+ATENCION_DATE_LABEL = re.compile(rf"{_FECHA}\s+(?:(?:Y|/|HORA|DEL?|LA)\s+)*(?:ATENCION|PRESTACION)")
+DATE_LABELS = re.compile(
+    rf"{ATENCION_DATE_LABEL.pattern}|{_FECHA}\s+(?:DE\s+)?EMISION|{_FECHA}\s*:"
+)
+FECHA_CELL_RE = re.compile(rf"(?={_FECHA})")
+UNRELATED_DATE_RE = re.compile(
+    r"^(?:(?!\d{1,4}[/.-]\d|\d+ DE ).)*?"
+    r"(?<![A-Z])(?:RES(?![A-Z])|RESOL|RESERV|IMPRES|NACI|VENC|VALID|PROX)"
+)
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 HONORARIOS_TOTAL_LABEL = re.compile(r"TOTAL\s+(?:DE\s+)?HONORARIOS?")
 NET_LABELS = re.compile(r"RETEN|IMPTO|IMPUESTO|\bLIQUIDO\b")
@@ -143,6 +205,12 @@ BONIF_LABELS = re.compile(r"BONIFICAD|BONIFICACION")
 GLOSA_LABEL_RE = re.compile(r"POR\s+ATENCION\s+PROFESIONAL\s*:?")
 GLOSA_LABEL_ORIGINAL_RE = re.compile(
     r"por\s+atenci(?:o\u0301?|\u00f3)n\s+profesional\s*:?", re.IGNORECASE
+)
+# Header lines that are never the issuer's name: document titles and document numbers.
+NOT_A_NAME_RE = re.compile(
+    rf"\s*(?:(?:BOLETA|FACTURA|HONORARIOS|ELECTRONICA){_TITLE_WORDS}"
+    rf"(?:{_NUMBER_MARK}\s*:?\s*[\d.]+)?"
+    rf"|(?:FOLIO\s*:?\s*)?(?:{_NUMBER_MARK}|FOLIO)\s*:?\s*[\d.]*|FECHA(?![A-Z]).*)\s*$"
 )
 TRAILING_AMOUNT_RE = re.compile(r"[\s$:]*\d{1,3}(?:\.\d{3})+\s*$")
 
@@ -207,15 +275,36 @@ def find_dates(line: str) -> list[date]:
     return found
 
 
+def _dates_for_label(lines: list[str], index: int, label: re.Pattern[str]) -> list[date]:
+    """Dates that belong to ``label`` on a line, pairing table headers with the row below."""
+    line = lines[index]
+    cells = FECHA_CELL_RE.split(line)[1:] or [line]
+    position = next((i for i, cell in enumerate(cells) if label.match(cell)), None)
+    if position is None:
+        return find_dates(line) if label.search(line) else []
+    own = find_dates(cells[position])
+    if own:
+        return own
+    if len(cells) == 1 and (before := find_dates(line)):
+        return before
+    following = lines[index + 1] if index + 1 < len(lines) else ""
+    if FECHA_CELL_RE.search(following) or UNRELATED_DATE_RE.search(following):
+        return []
+    below = find_dates(following)
+    empty = [i for i, cell in enumerate(cells) if not find_dates(cell)]
+    if len(below) == len(empty):
+        return [below[empty.index(position)]]
+    return below
+
+
 def extract_date(lines: list[str]) -> date | None:
-    """Prefer dates on labelled lines (fecha de atención/emisión), else the first date."""
-    for i, line in enumerate(lines):
-        if DATE_LABELS.search(line):
-            window = [line, lines[i + 1]] if i + 1 < len(lines) else [line]
-            for candidate in window:
-                dates = find_dates(candidate)
-                if dates:
-                    return dates[0]
+    """Prefer the fecha de atención, then other labelled dates, else the first date."""
+    lines = [" ".join(line.split()) for line in lines]
+    for label in (ATENCION_DATE_LABEL, DATE_LABELS):
+        for i in range(len(lines)):
+            dates = _dates_for_label(lines, i, label)
+            if dates:
+                return dates[0]
     for line in lines:
         dates = find_dates(line)
         if dates:
@@ -297,10 +386,42 @@ def _is_amount_label(norm: str) -> bool:
     return any(r.search(norm) for r in (TOTAL_LABELS, HONORARIOS_TOTAL_LABEL, NET_LABELS))
 
 
-def extract_folio(norm: str) -> str | None:
-    """Return the document number (folio / N° boleta)."""
-    for match in FOLIO_RE.finditer(norm):
-        folio = match.group(1).lstrip("0")
+def _is_document_number(norm: str, match: re.Match[str], doc_type: DocType) -> bool:
+    """Whether an unlabelled "N° <digits>" can be the document's own number.
+
+    Street numbers, phones and resolutions look the same, so the surrounding text decides. A
+    payment document never takes the number of an orden or presupuesto: several boletas may
+    share it, and a shared folio merges them.
+    """
+    start = norm.rfind("\n", 0, match.start()) + 1
+    before = norm[start : match.start()]
+    end = norm.find("\n", match.end())
+    after = norm[match.end() : end if end >= 0 else len(norm)]
+    if OWN_NUMBER_LABEL.search(before):
+        return not (IDENTITY_HINT.search(before) or PATIENT_HINT.search(before))
+    if doc_type not in PAYMENT_TYPES and OTHER_NUMBER_LABEL.search(before):
+        return True
+    if not AFTER_NUMBER_RE.match(after):
+        return False
+    if before.strip(" |"):
+        return bool(AFTER_RUT_OR_DATE_RE.search(before))
+    previous = norm[:start].rstrip("\n").rpartition("\n")[2]
+    wrapped_address = ADDRESS_LINE.search(previous) and not re.search(r"\d", previous)
+    return not wrapped_address or bool(re.match(r"\s*S\.?I\.?I", norm[end + 1 :]))
+
+
+def extract_folio(norm: str, doc_type: DocType) -> str | None:
+    """Return the document number (folio / N° boleta), or None when no number is clearly it."""
+    norm = re.sub(r"[^\S\n]+", " ", norm)
+    labelled = (
+        m
+        for m in LABELLED_FOLIO_RE.finditer(norm)
+        if doc_type not in PAYMENT_TYPES
+        or not OTHER_DOCUMENT_HINT.search(norm[max(0, m.start() - 40) : m.start()])
+    )
+    unlabelled = (m for m in NUMBER_RE.finditer(norm) if _is_document_number(norm, m, doc_type))
+    for match in chain(labelled, unlabelled):
+        folio = match.group(1).replace(".", "").lstrip("0")
         if folio:
             return folio
     return None
@@ -328,6 +449,10 @@ def extract_ruts(lines: list[str]) -> tuple[str | None, str | None, int | None]:
     return provider, patient, provider_idx
 
 
+def _is_title_or_number(norm: str) -> bool:
+    return bool(NOT_A_NAME_RE.match(" ".join(norm.split())))
+
+
 def extract_provider_name(
     original_lines: list[str], norm_lines: list[str], provider_idx: int | None
 ) -> str | None:
@@ -343,13 +468,23 @@ def extract_provider_name(
     if provider_idx is not None:
         orig = original_lines[provider_idx]
         before = re.split(r"R\.?U\.?T\.?", orig, flags=re.IGNORECASE)[0].strip(" :-|")
-        if len(before) >= 3 and not RUT_RE.search(normalize_text(before)):
+        norm_before = normalize_text(before)
+        if (
+            len(before) >= 3
+            and not RUT_RE.search(norm_before)
+            and not _is_title_or_number(norm_before)
+        ):
             return before[:120]
-        if provider_idx > 0:
-            prev = original_lines[provider_idx - 1].strip()
+        above = provider_idx - 1
+        while above >= 0 and _is_title_or_number(norm_lines[above]):
+            above -= 1
+        if above >= 0:
+            prev = original_lines[above].strip()
             if len(prev) >= 3 and not re.search(r"\d{4,}", prev):
                 return prev[:120]
-    for orig in original_lines[:3]:
+    for orig, norm in zip(original_lines[:3], norm_lines[:3], strict=True):
+        if _is_title_or_number(norm):
+            continue
         candidate = orig.strip()
         if len(candidate) >= 3 and not re.search(r"\d{3,}", candidate):
             return candidate[:120]
@@ -402,7 +537,7 @@ def extract_from_text(text: str) -> Extraction:
         patient_rut=patient_rut,
         fecha=extract_date(norm_lines),
         monto=total,
-        folio=extract_folio(norm),
+        folio=extract_folio(norm, doc_type),
         tipo_prestacion=suggest_prestacion(norm, doc_type),
         confidence=confidence,
         classifier="rules",
