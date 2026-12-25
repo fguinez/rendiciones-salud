@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from conftest import PdfFactory, fixture_text, render_pdf
-from rendiciones import batches
+from rendiciones import batches, domain
 from rendiciones.config import Settings
 from rendiciones.db import Repository, utcnow
-from rendiciones.domain import DocRole, DocType, DocumentEdit, DocumentView, Status, TipoPrestacion
+from rendiciones.domain import DocRole, DocType, DocumentEdit, Status, TipoPrestacion
 from rendiciones.pipeline import Portal, record_submission
 from rendiciones.services import MoveResult, NotEditableError, RendicionService
 from rendiciones.storage import UploadError
@@ -170,7 +170,7 @@ def test_batch_being_grouped_is_in_use(
     read_pending = service.repo.ungrouped_documents
     adopted: list[bool] = []
 
-    def read_while_reuploaded(batch_id: str | None = None) -> list[DocumentView]:
+    def read_while_reuploaded(batch_id: str | None = None) -> list[domain.DocumentView]:
         pending = read_pending(batch_id)
         again = service.ingest(io.BytesIO(pending[0].path.read_bytes()), "a.pdf", None, "b2")
         adopted.append(again.adopted)
