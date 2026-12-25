@@ -70,7 +70,8 @@ function paintRow(session, row) {
     const rid = row.res.rendicion_id;
     s.replaceChildren(icon("file", "warn"), rid
       ? el("button", { class: "link-button", type: "button", onclick: () => setQuery({ r: rid }, { push: true }) }, `Ya estaba en #${rid}`)
-      : "Ya estaba subido");
+      : row.res.adopted ? "Ya estaba subido; incluido en esta subida"
+        : "Ya estaba en otra subida reciente. Si no aparece agrupado, súbelo de nuevo en un minuto");
   } else if (row.state === "skipped") {
     s.replaceChildren(icon("x", "bad"), "Formato no compatible (usa PDF, JPG, PNG, HEIC o WEBP)");
   } else {
@@ -106,7 +107,7 @@ function uploadOne(session, row) {
         row.error = res.error || "No se pudo leer el archivo";
       } else {
         row.state = res.duplicate ? "dup" : "ok";
-        if (!res.duplicate) session.docIds.add(res.document_id);
+        if (!res.duplicate || res.adopted) session.docIds.add(res.document_id);
       }
       row.update();
       paintSession(session);
@@ -216,7 +217,7 @@ async function uploadAll(items) {
 
 async function retry(session, row) {
   await uploadOne(session, row);
-  if (row.state === "ok") {
+  if (row.state === "ok" || row.res?.adopted) {
     await group(session);
     toast("Archivo subido y agrupado", { kind: "ok", action: { label: "Revisar", run: () => review(session) } });
   }

@@ -285,6 +285,19 @@ class Repository:
             rows = conn.execute(query + " ORDER BY id", params).fetchall()
         return [self._doc(r) for r in rows]
 
+    def adopt_document(self, doc: DocumentView, batch_id: str, folder: str) -> bool:
+        """Move an ungrouped document to another batch; False if it changed since read.
+
+        ``folder`` replaces the stored one unless empty, because grouping uses it.
+        """
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE documents SET batch_id = ?, folder = ? WHERE id = ? AND batch_id IS ? "
+                "AND rendicion_id IS NULL AND role = 'soporte'",
+                (batch_id, folder or doc.folder, doc.id, doc.batch_id),
+            )
+        return cur.rowcount == 1
+
     def documents_of(self, rendicion_ids: Sequence[int]) -> list[DocumentView]:
         """All documents belonging to the given rendiciones."""
         if not rendicion_ids:
@@ -753,6 +766,7 @@ class Repository:
             extraction=extraction,
             created_at=datetime.fromisoformat(row["created_at"]),
             edited_fields=frozenset(json.loads(row["edited_fields_json"])),
+            batch_id=row["batch_id"],
         )
 
     @staticmethod

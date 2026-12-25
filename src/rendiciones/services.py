@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
+from rendiciones.batches import BatchActivity
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import DuplicateDocumentError, Repository
 from rendiciones.domain import (
@@ -40,6 +41,7 @@ class FileResult:
     ok: bool
     document_id: int | None = None
     duplicate: bool = False
+    adopted: bool = False  # duplicate that had no rendición: this batch will group it
     error: str | None = None
     doc_type: str | None = None
     rendicion_id: int | None = None
@@ -95,6 +97,7 @@ class RendicionService:
         self.repo = Repository(settings.db_path)
         self.store = FileStore(settings.files_dir, settings.tmp_dir, settings.max_upload_bytes)
         self.classifier = classifier
+        self.batches = BatchActivity()
 
     # ------------------------------------------------------------------ ingest
 
@@ -105,7 +108,21 @@ class RendicionService:
         relative_path: str | None,
         batch_id: str | None,
     ) -> FileResult:
-        """Store, recognise and persist one uploaded file (not yet grouped)."""
+        """Store, recognise and persist one uploaded file (not yet grouped).
+
+        A duplicate that never reached a rendición joins this batch, unless the batch it
+        came from is still in use.
+        """
+        with self.batches.track(batch_id):
+            return self._ingest(stream, filename, relative_path, batch_id)
+
+    def _ingest(
+        self,
+        stream: BinaryIO,
+        filename: str,
+        relative_path: str | None,
+        batch_id: str | None,
+    ) -> FileResult:
         name = sanitize_filename(filename or "archivo")
         try:
             folder = sanitize_relative_folder(relative_path)
@@ -114,7 +131,7 @@ class RendicionService:
             return FileResult(name=name, ok=False, error=str(exc))
         existing = self.repo.find_document_by_sha(stored.sha256)
         if existing is not None:
-            return self._duplicate(name, existing)
+            return self._duplicate(name, existing, batch_id, folder)
         text, method = extract_text(stored.path, stored.mime)
         extraction = self.classifier.classify(
             RecognitionInput(path=stored.path, mime=stored.mime, text=text, folder=folder)
@@ -131,7 +148,7 @@ class RendicionService:
                 batch_id=batch_id,
             )
         except DuplicateDocumentError as exc:
-            return self._duplicate(name, exc.existing)
+            return self._duplicate(name, exc.existing, batch_id, folder)
         logger.info(
             "document %d ingested (method=%s, classifier=%s)", doc_id, method, extraction.classifier
         )
@@ -139,22 +156,39 @@ class RendicionService:
             name=name, ok=True, document_id=doc_id, doc_type=extraction.doc_type.value
         )
 
-    def _duplicate(self, name: str, existing: DocumentView) -> FileResult:
-        """Report an already stored file."""
-        logger.info("duplicate upload of document %d", existing.id)
+    def _duplicate(
+        self, name: str, existing: DocumentView, batch_id: str | None, folder: str
+    ) -> FileResult:
+        """Report an already stored file, adopting it into the batch if it is an orphan."""
+        adopted = self._adopt(existing, batch_id, folder)
+        logger.info("duplicate upload of document %d (adopted=%s)", existing.id, adopted)
         return FileResult(
             name=name,
             ok=True,
             document_id=existing.id,
             duplicate=True,
+            adopted=adopted,
             doc_type=existing.extraction.doc_type.value,
             rendicion_id=existing.rendicion_id,
         )
+
+    def _adopt(self, doc: DocumentView, batch_id: str | None, folder: str) -> bool:
+        """Make an ungrouped document part of the batch; True if the batch will group it."""
+        if batch_id is None or doc.rendicion_id is not None:
+            return False
+        if doc.batch_id == batch_id:
+            return True
+        with self.batches.if_idle(doc.batch_id) as idle:
+            return idle and self.repo.adopt_document(doc, batch_id, folder)
 
     # ---------------------------------------------------------------- grouping
 
     def group_pending(self, batch_id: str | None = None) -> GroupingResult:
         """Group ungrouped documents, possibly joining existing borrador rendiciones."""
+        with self.batches.track(batch_id):
+            return self._group_pending(batch_id)
+
+    def _group_pending(self, batch_id: str | None) -> GroupingResult:
         pending = self.repo.ungrouped_documents(batch_id)
         result = GroupingResult()
         if not pending:

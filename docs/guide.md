@@ -14,7 +14,9 @@ Detalle de cada parte de la app. Para empezar, ver el [README](../README.md).
 En la interfaz puedes elegir archivos, elegir una carpeta completa o arrastrar archivos y
 carpetas (se recorren subcarpetas). Se aceptan PDF, JPG, PNG, HEIC y WEBP de hasta 25 MB;
 el tipo se valida por contenido (magic bytes), no por extensión. Cada archivo muestra su
-resultado (tipo detectado, duplicado o error). Luego los documentos se agrupan en
+resultado (tipo detectado, duplicado o error). Si un archivo ya estaba subido pero quedó
+sin rendición (por ejemplo, porque se cerró la página antes de agrupar), volver a subirlo lo
+agrupa con los demás (si la otra subida es muy reciente, espera un minuto). Luego los documentos se agrupan en
 rendiciones; en cada tarjeta puedes mover documentos a otra rendición o a una nueva, editar
 tipo de prestación, fecha y monto, eliminar, y marcarla como **lista para enviar**. Cada
 tarjeta muestra el avance por cuenta: un punto por cuenta (Colmena, Chubb) con su color y
