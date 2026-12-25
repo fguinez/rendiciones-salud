@@ -130,6 +130,15 @@ Seguridad ante dobles envíos:
   en `error` con ese N°: regístralo por la API para seguir con ella, o usa
   `run-pipeline --clients playwright --allow-duplicate ID` para enviarla otra vez (tras
   devolverla a su estado anterior).
+- La app recuerda con qué archivos se envió cada solicitud. Si uno de ellos pasa a otra
+  rendición (al moverlo, separar, juntar, o eliminarlo y volver a subir el mismo archivo),
+  esa rendición tampoco se envía mientras el portal no muestre rechazada **cada** solicitud
+  anterior. El error dice qué rendición la envió: devuelve ahí los documentos (ambas en
+  `borrador`), registra ese N° en la nueva si la otra ya no existe, o usa
+  `--allow-duplicate ID`. Una foto o escaneo nuevo de la misma boleta es
+  otro archivo y no se reconoce. Este registro (N° y huella del archivo, no su contenido)
+  queda en tu base local aunque elimines la rendición. De una
+  rendición eliminada antes de actualizar a esta versión no queda registro: revisa el portal.
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
   documentos pierde alguno, vuelve a `borrador`.
 - Justo antes del clic final se guarda un marcador en la base. Si el proceso se corta, la

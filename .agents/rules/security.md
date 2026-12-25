@@ -77,7 +77,7 @@ for a genuine placeholder, never to silence a real value.
   read the CLP cartola, nothing else. Keep it that way. **NEVER** automate anything that moves
   money (transfers, payments, payee or account changes) in any client.
 - Don't weaken the duplicate-submission guards in `src/rendiciones/pipeline.py` (recent-request
-  check, `submission_markers`) or the one-attempt auto-login in
+  check, `submission_markers`, `submitted_documents`) or the one-attempt auto-login in
   `src/rendiciones/automation/browser/autologin.py`, which avoids locking the account.
 - Don't weaken the API's local-only protections in `src/rendiciones/api.py` (Host allow-list,
   `X-Rendiciones-Client` CSRF header, CSP) or the `0700`/`0600` modes set in
