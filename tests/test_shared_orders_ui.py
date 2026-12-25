@@ -266,6 +266,96 @@ def test_rendiciones_with_a_shared_order_are_not_merged(page: Page) -> None:
     expect(page.get_by_role("button", name="Unir con…")).to_have_count(0)
 
 
+def _send_first(page: Page, app_url: str) -> None:
+    """Share the order, register a request for #1 and reload the panel of #2."""
+    _share(page)
+    headers = {CSRF_HEADER: CSRF_VALUE}
+    httpx.post(
+        f"{app_url}/api/rendiciones/1/status", json={"status": "lista"}, headers=headers
+    ).raise_for_status()
+    httpx.post(
+        f"{app_url}/api/rendiciones/1/submissions",
+        json={"portal": "colmena", "request_id": "COLMENA-00001"},
+        headers=headers,
+    ).raise_for_status()
+    page.goto(f"{app_url}/#rendiciones?r=2")
+    page.reload()
+    expect(page.locator("#panel")).to_contain_text("Rendición #2")
+
+
+def _compare(page: Page) -> Locator:
+    page.get_by_role("button", name="Comparar con #1").click()
+    dialog = page.get_by_role("dialog", name="¿#2 y #1 son gastos distintos?")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def test_expenses_are_compared_with_the_keyboard(page: Page, app_url: str) -> None:
+    """Both sides are shown, and only the explicit statement lets the second one go."""
+    _send_first(page, app_url)
+    expect(page.locator("#panel")).to_contain_text("Falta compararla con #1")
+    page.get_by_role("button", name="Comparar con #1").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="¿#2 y #1 son gastos distintos?")
+    for text in ("otra.pdf", "boleta.pdf", "000982", "000981", "03/10/2026", "20/12/2026"):
+        expect(dialog).to_contain_text(text.lstrip("0"))
+    expect(dialog.get_by_role("group", name="Por qué podrían ser")).to_contain_text("un monto")
+    save = dialog.get_by_role("button", name="Confirmar que son distintos")
+    save.focus()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("alert")).to_have_text("Confirma que miraste los archivos")
+    expect(dialog.get_by_role("checkbox")).to_be_focused()
+
+    page.keyboard.press("Space")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_text("Confirmaste que es un gasto distinto de")).to_be_visible()
+    expect(page.locator("#panel")).not_to_contain_text("Falta compararla")
+    expect(page.get_by_role("button", name="#1", exact=True)).to_be_focused()
+
+
+def test_comparison_that_changed_is_shown_again(page: Page, app_url: str) -> None:
+    """If a value changes while the person looks, it is not confirmed and the new one appears."""
+    _send_first(page, app_url)
+    dialog = _compare(page)
+    httpx.patch(
+        f"{app_url}/api/rendiciones/2",
+        json={"monto": 28000},
+        headers={CSRF_HEADER: CSRF_VALUE},
+    ).raise_for_status()
+    dialog.get_by_role("checkbox").check()
+
+    dialog.get_by_role("button", name="Confirmar que son distintos").click()
+
+    expect(dialog.get_by_role("alert")).to_contain_text("vuelve a compararlas")
+    expect(dialog).to_contain_text("28.000")
+    expect(dialog.get_by_role("checkbox")).not_to_be_checked()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_comparison_is_readable_and_fits_a_phone(
+    page: Page, app_url: str, scheme: Literal["light", "dark"]
+) -> None:
+    """The comparison keeps a 4.5:1 contrast and no overflow at 375 px, in both themes."""
+    page.emulate_media(color_scheme=scheme)
+    page.set_viewport_size({"width": 375, "height": 740})
+    _send_first(page, app_url)
+    ratios = {".compare-box p": page.locator(".compare-box p").first.evaluate(CONTRAST)}
+
+    dialog = _compare(page)
+
+    dialog.get_by_role("button", name="Confirmar que son distintos").click()
+    for css in ("#compare-help", ".callout li span", "h3", "h4", ".small-print", "dt", "dd"):
+        ratios[css] = dialog.locator(css).first.evaluate(CONTRAST)
+    for css in (".share-confirm span", "#compare-error"):
+        ratios[css] = dialog.locator(css).evaluate(CONTRAST)
+    assert {css: r for css, r in ratios.items() if r < MIN_CONTRAST} == {}
+    assert dialog.evaluate("(d) => d.scrollWidth <= d.clientWidth")
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_sharing_is_readable_and_fits_a_phone(page: Page, scheme: Literal["light", "dark"]) -> None:
     """Texts keep a 4.5:1 contrast and nothing overflows at 375 px, in both themes."""

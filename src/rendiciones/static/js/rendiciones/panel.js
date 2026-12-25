@@ -1,5 +1,6 @@
 // Side panel for one rendición: blockers, status actions, fields, documents and history.
 
+import { comparisonsBox } from "./compare.js";
 import { isShared, shareMenuItems, usesLine } from "./share.js";
 import {
   $, api, docLabel, el, ENUMS, fmtDate, fmtDateTime, fmtMoney, fmtRut, icon, keepFocus, LABELS, pct, plural,
@@ -440,7 +441,7 @@ export function render() {
   keepFocus(() => {
     if (!r) { drawer.replaceChildren(loadingBody()); return; }
     drawer.replaceChildren(head(r), el("div", { class: "drawer-body" },
-      blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
+      blockersBox(r), comparisonsBox(r, preview), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
   });
   const body = drawer.querySelector(".drawer-body");
   if (body) body.scrollTop = scroll;

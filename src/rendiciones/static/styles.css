@@ -558,6 +558,20 @@ dialog.share { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 
 .share-name { flex: 1 1 180px; color: var(--text); }
 .share .field-error { margin: 8px 0 0; }
 .share-confirm input, .share-option input { flex: none; }
+dialog.compare { width: min(1120px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; overflow: auto; }
+.compare .share-confirm { margin-top: 14px; font-size: 0.92rem; }
+.compare .field-error { margin: 8px 0 0; }
+.compare .share-confirm input { flex: none; }
+.compare-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 12px; }
+.compare-side { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; min-width: 0; overflow-wrap: anywhere; }
+.compare-side h3 { margin: 0; font-size: 1rem; color: var(--text); }
+.compare-total { font-weight: 600; font-variant-numeric: tabular-nums; }
+.compare-doc { border-top: 1px solid var(--border); padding: 10px 0; }
+.compare-doc h4 { margin: 0; font-size: 0.9rem; color: var(--text); }
+.compare-done { display: flex; gap: 6px; align-items: center; margin: 14px 0 0; font-size: 0.92rem; }
+.compare-box { display: grid; gap: 8px; }
+.compare-box p { margin: 0; }
+.compare-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .share-confirm { display: flex; gap: 8px; align-items: flex-start; color: var(--text); cursor: pointer; }
 dialog.batch { width: min(1120px, calc(100vw - 24px)); height: min(820px, calc(100vh - 24px)); }
 dialog.batch[open] { display: flex; flex-direction: column; }
@@ -664,6 +678,7 @@ dialog .toasts { bottom: 76px; }
   .up-status { grid-column: 2; justify-content: flex-start; text-align: left; }
   .drawer-head { padding: 12px 14px; }
   .drawer-body { padding: 12px 14px 24px; }
+  .compare-sides { grid-template-columns: minmax(0, 1fr); }
   dialog.batch { width: 100vw; height: 100dvh; max-width: 100vw; max-height: 100dvh; border-radius: 0; }
   .batch-groups { grid-template-columns: 1fr; padding: 12px; }
   .batch-head, .batch-bar, .batch-foot { padding-left: 12px; padding-right: 12px; }

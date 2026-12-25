@@ -2,7 +2,7 @@
 
 import { $, accountLabel, api, el, fmtDateTime, fmtMoney, plural, shared } from "./core.js";
 import { confirmDialog, toast } from "./feedback.js";
-import { refresh, state, subscribe } from "./rendiciones/store.js";
+import { pendingComparisons, refresh, state, subscribe } from "./rendiciones/store.js";
 
 const REPORT_LABELS = [
   ["colmena_submitted", "enviada(s) a Colmena"], ["colmena_approved", "aprobada(s) por Colmena"],
@@ -12,7 +12,7 @@ const REPORT_LABELS = [
   ["pending", "aún en revisión"], ["dry_run", "probada(s) sin enviar"],
   ["errors", "con error"], ["skipped", "omitida(s)"],
   ["abonos_confirmed", "abono(s) confirmado(s) en el banco"],
-  ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
+  ["uncompared", "sin enviar por comparar"], ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
 ];
 let pipelineTimer = null;
 let pipelineWasRunning = false;
@@ -115,7 +115,13 @@ function renderPipeline(data) {
     if (expired.length) {
       warning.append(`La sesión de ${expired.map(accountLabel).join(" y ")} expiró y no se pudo volver a iniciar. `,
         el("a", { href: "#cuentas" }, "Inicia sesión desde Cuentas"),
-        " y luego usa «Reintentar» en las rendiciones con error.");
+        " y luego usa «Reintentar» en las rendiciones con error. ");
+    }
+    const uncompared = (job.report && job.report.uncompared) || [];
+    if (uncompared.length) {
+      warning.append("Sin enviar porque comparten la orden médica de un gasto ya enviado: ",
+        ...uncompared.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
+        ". Ábrelas y compáralas: salen en la próxima pasada.");
     }
   } else {
     status.textContent = "";
@@ -145,6 +151,7 @@ export async function loadPipeline() {
 function submitSummary() {
   const counts = queueCounts();
   const pending = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
+  const uncompared = pending.filter((r) => pendingComparisons(r).length).map((r) => `#${r.id}`);
   const total = pending.reduce((acc, r) => acc + (r.monto || 0), 0);
   const lines = shared.workflow.stages.flat()
     .map((key) => el("li", {}, el("strong", {}, accountLabel(key)), `: ${counts[key]?.por_enviar || 0} por enviar`));
@@ -152,6 +159,7 @@ function submitSummary() {
     el("p", { class: "dialog-lead" },
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
     el("ul", { class: "dialog-list" }, lines),
+    uncompared.length ? el("p", {}, `Sin enviar hasta que las compares con otra: ${uncompared.join(", ")}.`) : null,
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));
 }
 
