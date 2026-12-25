@@ -885,8 +885,10 @@ class Repository:
             "SELECT 1 FROM events e, json_each(e.detail_json, '$.document_ids') j "
             "WHERE e.rendicion_id = :id AND e.kind = 'documento_quitado' AND e.id > COALESCE(("
             "SELECT MIN(id) FROM events WHERE rendicion_id = :id AND ("
-            "(kind = :portal || '_enviada' AND json_extract(detail_json, '$.request_id') = :request) OR "
-            "(kind = :portal || '_marcador' AND json_extract(detail_json, '$.state') = 'final_click'))"
+            "(kind = :portal || '_enviada' "
+            "AND json_extract(detail_json, '$.request_id') = :request) OR "
+            "(kind = :portal || '_marcador' "
+            "AND json_extract(detail_json, '$.state') = 'final_click'))"
             "), 0) AND j.value NOT IN (SELECT id FROM documents) LIMIT 1",
             {"id": rendicion_id, "portal": portal, "request": request_id},
         ).fetchone()
