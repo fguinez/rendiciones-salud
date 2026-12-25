@@ -140,9 +140,9 @@ Seguridad ante dobles envíos:
   anterior. El error dice qué rendición la envió: devuelve ahí los documentos (ambas en
   `borrador`), registra ese N° en la nueva si la otra ya no existe, o usa
   `--allow-duplicate ID`. Una foto o escaneo nuevo de la misma boleta es
-  otro archivo y no se reconoce. El bloqueo vale para todo archivo, también una orden médica:
-  si sirve para varias boletas, ponlas en la misma rendición o, si la orden quedó bloqueada,
-  sube otra foto de ella. Este registro (N° y huella del archivo, no su contenido)
+  otro archivo y no se reconoce. El bloqueo vale para todo archivo, salvo una orden médica que
+  compartiste a propósito (ver [Una orden médica para varias
+  rendiciones](#una-orden-médica-para-varias-rendiciones)). Este registro (N° y huella del archivo, no su contenido)
   queda en tu base local aunque elimines la rendición. De una
   rendición eliminada antes de actualizar a esta versión no queda registro: revisa el portal.
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
@@ -163,6 +163,30 @@ curso pasa a `error` con el mensaje "inicia sesión desde Cuentas o con
 `rendiciones login colmena`" (o `chubb`) y ese portal se omite en el resto de la pasada.
 Después de iniciar sesión, devuelve la rendición a su estado anterior desde la interfaz o con
 `POST /api/rendiciones/{id}/status`.
+
+## Una orden médica para varias rendiciones
+
+Una misma orden médica puede respaldar varias boletas. En el panel de una rendición, abre
+**Más acciones** de la orden → **Usar también en…**, elige las otras rendiciones (en
+`borrador` o `lista`) y confirma que revisaste el archivo. La rendición de origen puede estar ya
+enviada. Bajo el documento se ve en qué otras rendiciones está.
+
+Una boleta nunca se comparte. La app relee el archivo y lo rechaza si:
+
+- no está marcado como orden médica, o al leerlo no se reconoce como tal;
+- tiene monto o folio, o menciona montos, un pago o una boleta en cualquier página;
+- no se puede leer completo: alguna página sin texto legible o más de 5 páginas. Una foto, o un
+  PDF con imágenes, necesita Tesseract.
+
+Al enviar, el resto de la protección sigue igual. Si otra rendición ya se envió con esa orden,
+esta sale solo cuando sus boletas son claramente otras: todas tienen folio, ningún folio se
+repite y difieren en la fecha o el monto. Si falta un dato, o la rendición que se envió ya no
+conserva sus boletas, queda en `error` y explica por qué, salvo que el portal muestre rechazada
+la solicitud anterior. Corrige los datos o, si de verdad son cobros distintos, usa
+`--allow-duplicate ID`. La comparación usa los datos guardados de cada boleta: revísalos.
+
+Mientras se comparte, la orden no se puede mover, corregir ni eliminar. **Quitar de esta
+rendición**, o eliminar o separar una rendición, no la saca de las demás.
 
 ## Verificación de abonos en el Banco de Chile (opcional)
 
@@ -270,6 +294,8 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST/DELETE | `/api/documents/{id}/move` · `/api/documents/{id}` | mover / eliminar documento |
 | PATCH | `/api/documents/{id}` | corregir campos extraídos de un documento |
 | POST | `/api/documents/move` | `{"document_ids": [...], "rendicion_id"}` mover varios (null = nueva) |
+| POST | `/api/documents/{id}/uses` | `{"rendicion_ids": [...], "confirmed_sha256"}` usar una orden médica en más rendiciones |
+| DELETE | `/api/documents/{id}/uses/{rendicion_id}` | quitar la orden compartida de una rendición |
 | GET | `/api/documents/{id}/file` | ver archivo |
 
 Documentación OpenAPI en `http://127.0.0.1:8765/api/docs`.
@@ -292,6 +318,7 @@ src/rendiciones/
   domain.py        tipos de documento, prestaciones, estados y transiciones
   db.py            SQLite (consultas parametrizadas), historial de eventos
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
+  sharing.py       cuándo una orden compartida no bloquea el envío de otra boleta
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional
