@@ -18,6 +18,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    EarlierNumberError,
     Event,
     Extraction,
     RendicionView,
@@ -559,8 +560,13 @@ class Repository:
             )
             for portal, column in _REQUEST_COLUMNS.items():
                 if updates.get(column):
+                    self._refuse_number_of_earlier_send(conn, rendicion_id, portal, updates[column])
                     self._resolve_orphans(conn, rendicion_id, portal, updates[column])
                     self._tie_documents(conn, rendicion_id, portal, updates[column])
+                    conn.execute(
+                        "DELETE FROM submission_markers WHERE rendicion_id = ? AND portal = ?",
+                        (rendicion_id, portal),
+                    )
             self._event(conn, rendicion_id, kind, current, target, detail or {})
         return self.get_rendicion(rendicion_id)
 
@@ -818,23 +824,47 @@ class Repository:
         )
 
     @staticmethod
+    def _refuse_number_of_earlier_send(
+        conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
+    ) -> None:
+        """Refuse to settle an interrupted send with a N° linked before it: it is not its N°.
+
+        Rows keep the rowid they got at the final click, so rowids tell which request came first.
+        """
+        row = conn.execute(
+            "SELECT 1 FROM submitted_documents p JOIN submitted_documents s "
+            "ON s.portal = p.portal AND s.request_id = ? AND s.rowid < p.rowid "
+            "WHERE p.rendicion_id = ? AND p.portal = ? AND p.request_id = ''",
+            (request_id, rendicion_id, portal),
+        ).fetchone()
+        if row is not None:
+            raise EarlierNumberError(portal, request_id, rendicion_id)
+
+    @staticmethod
     def _resolve_orphans(
         conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
     ) -> None:
-        """Give a N° registered by hand to the interrupted send of a deleted rendición.
+        """Give a new N° registered by hand to the interrupted send of a deleted rendición.
 
-        A marker means the client has just sent a new request, which confirms nothing about it.
+        Not if several were interrupted, as it is the N° of only one. A marker means the client
+        has just sent a new request, which confirms nothing about it.
         """
         conn.execute(
             "UPDATE OR REPLACE submitted_documents SET request_id = ? "
             "WHERE portal = ? AND request_id = '' "
-            "AND rendicion_id NOT IN (SELECT id FROM rendiciones) "
-            "AND rendicion_id IN (SELECT s.rendicion_id FROM submitted_documents s "
+            "AND rendicion_id = (SELECT MIN(s.rendicion_id) FROM submitted_documents s "
             "JOIN documents d ON d.sha256 = s.sha256 "
-            "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '') "
+            "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '' "
+            "AND s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "HAVING COUNT(DISTINCT s.rendicion_id) = 1) "
             "AND NOT EXISTS (SELECT 1 FROM submission_markers "
-            "WHERE rendicion_id = ? AND portal = ?)",
-            (request_id, portal, rendicion_id, portal, rendicion_id, portal),
+            "WHERE rendicion_id = ? AND portal = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM submitted_documents "
+            "WHERE portal = ? AND request_id = ?)",
+            (
+                *(request_id, portal, rendicion_id, portal),
+                *(rendicion_id, portal, portal, request_id),
+            ),
         )
 
     @staticmethod

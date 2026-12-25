@@ -119,15 +119,13 @@ def record_submission(
         current = service.repo.get_rendicion(rendicion_id)
         if current.bonificacion_document is None:
             raise InvalidTransitionError(current.status, target)
-    view = service.repo.transition(
+    return service.repo.transition(
         rendicion_id,
         target,
         kind=f"{portal.value}_enviada",
         detail={"request_id": request_id, **({"raw": raw} if raw else {})},
         updates=updates,
     )
-    service.repo.clear_marker(rendicion_id, portal.value)
-    return view
 
 
 def record_result(

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import date
 
 import pytest
+from fastapi.testclient import TestClient
 
 from rendiciones import cli
 from rendiciones.automation.base import PortalError, PortalState, StatusResult
@@ -14,7 +15,7 @@ from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.config import Settings
 from rendiciones.db import EarlierRequest, Repository
-from rendiciones.domain import RendicionView, Status, TipoPrestacion
+from rendiciones.domain import EarlierNumberError, RendicionView, Status, TipoPrestacion
 from rendiciones.pipeline import Outcome, Pipeline, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 
@@ -396,6 +397,129 @@ def test_current_database_does_not_change_when_opened_again(
 
     assert len(sent) == 2
     assert tied(reopened) == sent
+
+
+@pytest.mark.parametrize("rebuilt", [False, True])
+def test_earlier_number_does_not_settle_an_interrupted_resend(
+    service: RendicionService, client: TestClient, rejected: int, rebuilt: bool
+) -> None:
+    """Registering the rejected N° again is refused, so the resend still blocks its boleta."""
+    interrupt(service, rejected)
+    if rebuilt:
+        rebuild(service)
+
+    response = client.post(
+        f"/api/rendiciones/{rejected}/submissions",
+        json={"portal": "colmena", "request_id": "COLMENA-00001"},
+    )
+
+    assert response.status_code == 409
+    assert f"clear-marker {rejected} colmena" in response.json()["detail"]
+    assert service.repo.get_rendicion(rejected).status == Status.LISTA
+    with pytest.raises(PortalError, match="quedó interrumpido"):
+        check(service, "colmena", split(service, rejected), PortalState.REJECTED)
+
+
+def test_earlier_number_does_not_settle_the_resend_of_a_deleted_rendicion(
+    service: RendicionService, rejected: int
+) -> None:
+    """A N° already linked is not that of a deleted rendición's send, which still blocks."""
+    interrupt(service, rejected)
+    target = ready(service, merge(service, rejected))
+
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
+
+    with pytest.raises(PortalError, match=f"clear-marker {rejected} colmena"):
+        check(service, "colmena", target, PortalState.REJECTED)
+
+
+def test_new_number_settles_an_interrupted_resend(service: RendicionService, rejected: int) -> None:
+    """The N° of the resend is accepted and blocks the boleta wherever it goes."""
+    interrupt(service, rejected)
+
+    record_submission(service, rejected, Portal.COLMENA, "COLMENA-00002")
+
+    back_to_borrador(service, rejected)
+    found = service.repo.earlier_requests("colmena", service.repo.get_rendicion(rejected))
+    assert [e.request_id for e in found] == ["COLMENA-00002", "COLMENA-00001"]
+
+
+def test_earlier_number_can_be_registered_once_the_resend_is_cleared(
+    service: RendicionService, rejected: int
+) -> None:
+    """After checking that the resend never arrived, the earlier N° can be followed again."""
+    interrupt(service, rejected)
+    with pytest.raises(EarlierNumberError):
+        record_submission(service, rejected, Portal.COLMENA, "COLMENA-00001")
+    service.repo.clear_marker(rejected, "colmena")
+
+    view = record_submission(service, rejected, Portal.COLMENA, "COLMENA-00001")
+
+    assert view.status == Status.COLMENA_ENVIADA
+
+
+def test_rejected_request_can_be_corrected_and_sent_again(
+    service: RendicionService, rejected: int
+) -> None:
+    """Without an interrupted send, a rejection lets the corrected rendición through."""
+    check(service, "colmena", rejected, PortalState.REJECTED)
+    interrupt(service, rejected)
+    service.repo.set_marker(rejected, "colmena", "done", "COLMENA-00002")
+
+    view = record_submission(service, rejected, Portal.COLMENA, "COLMENA-00002")
+
+    assert view.status == Status.COLMENA_ENVIADA
+
+
+def test_number_registered_elsewhere_after_the_click_still_settles_the_send(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """A N° first registered on the rendición the boleta went to is still valid on the sender."""
+    interrupt(service, lista_rendicion)
+    target = split(service, lista_rendicion)
+    ready(service, target)
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
+    ready(service, lista_rendicion)
+
+    view = record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+
+    assert view.status == Status.COLMENA_ENVIADA
+
+
+def test_recovered_number_is_accepted_despite_the_send_of_a_deleted_rendicion(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """The client's own N° is registered, and the other interrupted send still blocks."""
+    interrupt(service, lista_rendicion)
+    service.repo.set_marker(lista_rendicion, "colmena", "done", "COLMENA-00001")
+    other = split(service, lista_rendicion)
+    interrupt(service, other)
+    boleta = service.repo.get_rendicion(other).documents[0].id
+    service.move_document(boleta, lista_rendicion)
+    ready(service, lista_rendicion)
+
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+
+    found = service.repo.earlier_requests("colmena", service.repo.get_rendicion(lista_rendicion))
+    assert EarlierRequest(other, "", rendicion_exists=False) in found
+
+
+def test_number_registered_does_not_settle_two_interrupted_sends(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """With two deleted senders one N° cannot be of both, so neither boleta is freed by it."""
+    other = split(service, lista_rendicion)
+    target = service.repo.create_rendicion(confidence=1, reason="prueba")
+    for sender in (lista_rendicion, other):
+        interrupt(service, sender)
+        docs = [d.id for d in service.repo.get_rendicion(sender).documents]
+        service.move_documents(docs, target)
+    ready(service, target)
+
+    record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
+
+    found = service.repo.earlier_requests("colmena", service.repo.get_rendicion(target))
+    assert {e.rendicion_id for e in found if not e.request_id} == {lista_rendicion, other}
 
 
 def test_marker_left_by_a_crash_does_not_invent_an_interrupted_send(
