@@ -23,12 +23,13 @@ MAX_PAGES = 5
 OCR_SCALE = 200 / 72
 GRID = (40, 56)
 MIN_WORD_CONFIDENCE = 60
-MIN_CONTRAST = 6  # standard deviation of the greys of a cell that has something printed
+MIN_CONTRAST = 3  # standard deviation of the greys of a cell that has something printed
 MAX_UNREAD = 0.02  # share of the page: a small signature fits, a small tilted boleta does not
 
 PAYMENT_WORDS = re.compile(
     r"\$|\b(?:BOLETAS?|FACTURAS?|HONORARIOS?|RECIBOS?|VOUCHER|COMPROBANTES?|TICKET|TIMBRE|"
-    r"S\.?I\.?I|I\.?V\.?A|CLP|PESOS|PAGO|PAGOS|PAGAD[AO]S?|PAGAR|COPAGO|CANCELAD[AO]S?|CANCELAR|BONO|BONOS|"
+    r"S\.?I\.?I|I\.?V\.?A|CLP|PESOS|PAGO|PAGOS|PAGAD[AO]S?|PAGAR|COPAGO|CANCELAD[AO]S?|"
+    r"CANCELAR|BONO|BONOS|REDCOMPRA|TRANSBANK|COBROS?|COSTOS?|RECIBI|"
     r"BONIFICA\w*|REEMBOLSO|MONTO|PRECIO|ARANCEL|NETO|SUBTOTAL|VUELTO|EN EFECTIVO|TARJETA|"
     r"TRANSFERENCIA|DEBITO|CREDITO)\b"
 )
@@ -36,7 +37,8 @@ PAYMENT_WORDS = re.compile(
 GLUED_WORDS = re.compile(r"B[O0]LETA|FACTURA|H[O0]N[O0]RARI[O0]|T[O0]TALAPAGAR|C[O0]MPR[O0]BANTE")
 AMOUNT = re.compile(
     r"(?<!\d)\d{1,3}(?:[.,' \u2019]\d{3})+(?!\d)|(?<![\d.])[1-9]\d{1,3}000(?!\d)"
-    r"|\b(?:TOTAL|VALOR)\W{0,10}\d{4,}"
+    r"|\d{1,3}[.,]\s\d{3}(?!\d)|\d{4,}\s?[.,]\s?-|\d{4,}\W{0,3}EFECTIVO"
+    r"|\b(?:TOTAL|VALOR|CONSULTAS?|ATENCION(?:ES)?)\W{0,10}\d{4,}"
 )
 # Numbers that are not amounts: RUTs, exam codes (03.02.075) and phones of 8 to 11 digits.
 OTHER_NUMBERS = re.compile(
@@ -44,6 +46,7 @@ OTHER_NUMBERS = re.compile(
     r"|(?<![\d.])\d{2}([. -])\d{2}\1\d{3}(?![\d.])"
     r"|\b(?:FONO|TELEFONO|TEL|CELULAR|CONTACTO)\W{0,3}(?:\d[ -]?){7,10}\d(?!\d)"
 )
+LETTER_O = re.compile(r"\d[\dO.,' ]*O[\dO]*(?![A-Z])")  # 28.5OO
 INVISIBLE = re.compile(r"[\u00ad\u200b-\u200f\u2060\ufeff]")
 
 NO_OCR = "para revisarlo se necesita Tesseract, que no está instalado"
@@ -82,7 +85,9 @@ def order_file_problem(path: Path, mime: str) -> str | None:
 
 
 def _mentions_payment(text: str) -> bool:
-    norm = OTHER_NUMBERS.sub(" ", INVISIBLE.sub("", normalize_text(text)))
+    norm = INVISIBLE.sub("", normalize_text(text))
+    norm = LETTER_O.sub(lambda m: m[0].replace("O", "0"), norm)
+    norm = OTHER_NUMBERS.sub(" ", norm)
     glued = re.sub(r"[\W_]", "", norm)
     return bool(PAYMENT_WORDS.search(norm) or AMOUNT.search(norm) or GLUED_WORDS.search(glued))
 
