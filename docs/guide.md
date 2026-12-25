@@ -140,7 +140,9 @@ Seguridad ante dobles envíos:
   anterior. El error dice qué rendición la envió: devuelve ahí los documentos (ambas en
   `borrador`), registra ese N° en la nueva si la otra ya no existe, o usa
   `--allow-duplicate ID`. Una foto o escaneo nuevo de la misma boleta es
-  otro archivo y no se reconoce. Este registro (N° y huella del archivo, no su contenido)
+  otro archivo y no se reconoce. El bloqueo vale para todo archivo, también una orden médica:
+  si sirve para varias boletas, ponlas en la misma rendición o, si la orden quedó bloqueada,
+  sube otra foto de ella. Este registro (N° y huella del archivo, no su contenido)
   queda en tu base local aunque elimines la rendición. De una
   rendición eliminada antes de actualizar a esta versión no queda registro: revisa el portal.
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover

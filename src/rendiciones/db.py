@@ -528,8 +528,8 @@ class Repository:
             )
             for portal, column in _REQUEST_COLUMNS.items():
                 if updates.get(column):
-                    self._tie_documents(conn, rendicion_id, portal, updates[column])
                     self._resolve_orphans(conn, rendicion_id, portal, updates[column])
+                    self._tie_documents(conn, rendicion_id, portal, updates[column])
             self._event(conn, rendicion_id, kind, current, target, detail or {})
         return self.get_rendicion(rendicion_id)
 
@@ -770,16 +770,20 @@ class Repository:
     def _tie_documents(
         conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
     ) -> None:
-        """Link a request to the documents sent at the final click and to the current ones."""
+        """Link a request to the documents sent at the final click.
+
+        Without any linked yet it takes the current ones; otherwise they may never have been sent.
+        """
         conn.execute(
             "UPDATE OR REPLACE submitted_documents SET request_id = ? "
             "WHERE rendicion_id = ? AND portal = ? AND request_id = ''",
             (request_id, rendicion_id, portal),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
-            "WHERE rendicion_id = ?",
-            (rendicion_id, portal, request_id, rendicion_id),
+            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
+            "WHERE rendicion_id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ?)",
+            (rendicion_id, portal, request_id, rendicion_id, portal, request_id),
         )
 
     @staticmethod

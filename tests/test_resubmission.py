@@ -176,12 +176,21 @@ def test_interrupted_submission_of_a_deleted_rendicion_is_resolved_by_its_number
     assert (EarlierRequest(lista_rendicion, "", rendicion_exists=False) in found) is blocked
 
 
-def test_document_added_after_an_interruption_is_tied_to_the_reported_request(
-    service: RendicionService, lista_rendicion: int, ingest: Callable[..., int]
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_document_never_sent_is_not_tied_when_a_number_is_registered(
+    service: RendicionService,
+    lista_rendicion: int,
+    ingest: Callable[..., int],
+    interrupted: bool,
 ) -> None:
-    """A N° reported after an interruption covers the documents sent then and the current ones."""
+    """Registering the N° of files already sent leaves a boleta added later free to be sent."""
     digests = [d.sha256 for d in service.repo.get_rendicion(lista_rendicion).documents]
-    service.repo.set_marker(lista_rendicion, "colmena", "final_click", sha256s=digests)
+    if interrupted:
+        service.repo.set_marker(lista_rendicion, "colmena", "final_click", sha256s=digests)
+    else:
+        record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+        back_to_borrador(service, lista_rendicion)
+        service.set_status(lista_rendicion, Status.LISTA)
     added = ingest("receta")
     service.move_document(added, lista_rendicion)
 
@@ -189,8 +198,7 @@ def test_document_added_after_an_interruption_is_tied_to_the_reported_request(
 
     back_to_borrador(service, lista_rendicion)
     target = service.move_document(added, None).id
-    with pytest.raises(PortalError, match="COLMENA-00001"):
-        check(service, "colmena", target, PortalState.PENDING)
+    assert check(service, "colmena", target, PortalState.PENDING).id == target
 
 
 def test_refusal_advice_works_through_the_state_machine(
