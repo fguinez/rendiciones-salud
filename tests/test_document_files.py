@@ -42,6 +42,20 @@ def test_preview_is_only_for_readable_images(client: TestClient) -> None:
     assert (response.status_code, response.json()["detail"]) == (415, "No se pudo leer la imagen")
 
 
+def test_oversized_image_has_no_preview(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An image over the pixel limit is explained too, not an internal error."""
+    heic = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (64, 48), "white")).save(heic, format="HEIF")
+    document = _upload(client, "foto.heic", heic.getvalue())
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+
+    response = client.get(f"/api/documents/{document['id']}/preview")
+
+    assert response.status_code == 415
+
+
 @pytest.mark.parametrize("path", ["file", "preview"])
 def test_file_missing_on_disk_is_not_found(
     client: TestClient, settings: Settings, path: str

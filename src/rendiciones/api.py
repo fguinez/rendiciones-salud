@@ -15,6 +15,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
@@ -608,7 +609,7 @@ def create_app(
         jpeg = io.BytesIO()
         try:
             load_image(doc.path).save(jpeg, "JPEG", quality=90)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
             raise HTTPException(415, "No se pudo leer la imagen") from exc
         return Response(jpeg.getvalue(), media_type="image/jpeg")
 
