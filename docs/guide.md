@@ -185,17 +185,20 @@ nítido y recortado.
 
 Compartir la orden no autoriza ningún envío. Si otra rendición ya se envió con esa orden, esta
 queda pendiente, sin cambiar de estado, hasta que las compares: en su panel, **Comparar con #N**
-muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). Ábrelos completos y
-confirma solo si son gastos distintos. También puedes compararlas antes de enviar la primera.
+muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). La casilla para
+confirmar se activa cuando cada archivo se mostró o lo abriste. Míralos completos y confirma solo si
+son gastos distintos. También puedes compararlas antes de enviar la primera.
 
 - La pantalla advierte si se repite un folio, una fecha, un monto o el prestador, o si un PDF tiene
   varias páginas y puede traer más de una boleta. Son pistas: que no haya ninguna no prueba que
   los gastos sean distintos. El texto de una foto no se busca, así que míralas con cuidado.
 - La confirmación vale para esas dos rendiciones, ese portal y esos documentos. Se anula si en
-  cualquiera de las dos cambia un documento, folio, fecha, monto, prestador o tipo. Para Chubb se compara
-  de nuevo, porque recibe además los comprobantes de Colmena.
+  cualquiera de las dos cambia un documento, folio, fecha, monto, prestador o tipo. Para Chubb se
+  compara de nuevo, porque recibe además los comprobantes de Colmena.
 - La pasada automática y la consola piden lo mismo: `run-pipeline` informa cuáles quedaron por
   comparar (`uncompared`) y no las envía.
+- Si un archivo ya no está en el disco no se puede confirmar: vuelve a subir ese mismo archivo para
+  recuperarlo.
 - Si las une algo más que la orden (la misma boleta, por ejemplo) o ya no están los archivos que se
   enviaron, no hay nada que confirmar: queda en `error`, como siempre. Si el portal muestra
   rechazada la solicitud anterior, no hace falta comparar.
@@ -319,6 +322,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | GET | `/api/rendiciones/{id}/comparisons/{otra}` | dos rendiciones con la misma orden, lado a lado, con advertencias y `token` |
 | POST | `/api/rendiciones/{id}/comparisons/{otra}` | `{"token"}` confirmar que son gastos distintos; 409 si algo cambió |
 | GET | `/api/documents/{id}/file` | ver archivo |
+| GET | `/api/documents/{id}/preview` | la imagen como JPEG, para los HEIC |
 
 Documentación OpenAPI en `http://127.0.0.1:8765/api/docs`.
 
