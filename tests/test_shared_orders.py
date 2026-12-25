@@ -11,10 +11,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageFilter
 from pypdfium2 import PdfDocument
 from pytest_mock import MockerFixture
-from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from conftest import fixture_text, render_pdf
@@ -273,6 +272,7 @@ def test_order_file_is_read_whole(
         "TOTALAPAGAR",
         "Ticket 981",
         "Cancelado en efectivo",
+        "Total a cancelar 990",
     ],
 )
 def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
@@ -282,31 +282,39 @@ def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
     assert "menciona montos" in (order_file_problem(path, PDF) or "")
 
 
-def _picture(pdf: canvas.Canvas, size: int = 300) -> None:
-    pdf.drawImage(ImageReader(Image.new("RGB", (50, 50), "white")), 40, 100, size, size)
-
-
 @pytest.mark.parametrize(
-    ("reads", "reason"),
+    "line",
     [
-        ([ORDER_TEXT, "borroso"], "no se pudo leer completo"),
-        (["borroso"], "no se pudo leer completo"),
-        ([ORDER_TEXT, BOLETA_TEXT], "menciona montos"),
-        ([ORDER_TEXT, ORDER_TEXT, "BOLETA ELECTRONICA", "", ""], "menciona montos"),
-        ([ORDER_TEXT, ORDER_TEXT, "", "", "$ 11'111"], None),
+        "Contacto 600 360 7777",
+        "Codigo 03.02.075 Hemograma",
+        "Codigo 03 02 075",
+        "Codigo 0302075",
+        "tratamiento poco efectivo",
     ],
-    ids=["blurry-picture", "blurry-page", "boleta", "sideways-boleta", "order"],
 )
-def test_picture_inside_a_pdf_is_read_too(
-    tmp_path: Path, mocker: MockerFixture, reads: list[str], reason: str | None
+def test_other_numbers_of_an_order_are_not_amounts(tmp_path: Path, line: str) -> None:
+    """Phones and exam codes do not get an ordinary order refused."""
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT + line])
+
+    assert order_file_problem(path, PDF) is None
+
+
+def test_blurry_page_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page whose OCR gives almost nothing is not taken from its embedded text."""
+    monkeypatch.setattr("rendiciones.recognition.text.ocr_image", lambda _: "borroso")
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT])
+
+    assert "no se pudo leer completo" in (order_file_problem(path, PDF) or "")
+
+
+def test_boleta_only_seen_by_the_ocr_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The page, each large picture in it and the page turned around are all read."""
-    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT], _picture)
-    mocker.patch("rendiciones.recognition.text.ocr_image", side_effect=[*reads, "", "", ""])
+    """A boleta that is a picture next to the text of an order is not missed."""
+    monkeypatch.setattr("rendiciones.recognition.text.ocr_image", lambda _: BOLETA_TEXT)
+    path = _pages_pdf(tmp_path / "orden.pdf", [ORDER_TEXT])
 
-    problem = order_file_problem(path, PDF)
-
-    assert problem is None if reason is None else reason in (problem or "")
+    assert "menciona montos" in (order_file_problem(path, PDF) or "")
 
 
 def test_form_field_is_refused(tmp_path: Path) -> None:
@@ -583,6 +591,29 @@ def test_same_number_on_two_rendiciones_covers_both_boletas(
         check(service, "colmena", copy)
 
 
+@pytest.mark.parametrize("deleted", [False, True])
+def test_same_number_follows_the_second_boleta(
+    service: RendicionService, order: DocumentView, other: int, upload: Upload, deleted: bool
+) -> None:
+    """The boleta of the second rendición stays tied to the N° when it goes elsewhere."""
+    share(service, order, other)
+    service.edit(other, monto=40000, fecha_atencion=date(2026, 10, 10))
+    service.set_status(other, Status.LISTA)
+    for rendicion_id in (home(order), other):
+        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
+    service.set_status(other, Status.ERROR, error_message="x")
+    service.set_status(other, Status.BORRADOR)
+    if deleted:
+        service.delete_rendicion(other)
+        target = home(upload(OTHER_BOLETA))
+    else:
+        target = service.move_document(files_of(service, other)[0], None).id
+    share(service, order, target)
+
+    with pytest.raises(PortalError, match="COLMENA-00001"):
+        check(service, "colmena", target)
+
+
 def test_boleta_corrected_during_a_pass_is_compared_as_corrected(
     service: RendicionService, order: DocumentView, upload: Upload
 ) -> None:
@@ -772,14 +803,30 @@ def test_api_requires_the_confirmed_file(client: TestClient, sha256: str | None)
 
 
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract no instalado")
-@pytest.mark.parametrize(("text", "shared"), [(ORDER_TEXT, True), (BOLETA_TEXT, False)])
-def test_scanned_file_is_read_with_tesseract(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, shared: bool
+@pytest.mark.parametrize(
+    ("angle", "blur", "beside", "shared"),
+    [(0, 0, False, True), (0, 0, True, False), (20, 0, True, False), (0, 8, True, False)],
+    ids=["order", "boleta", "tilted-boleta", "blurry-boleta"],
+)
+def test_photo_is_read_with_tesseract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    angle: int,
+    blur: int,
+    beside: bool,
+    shared: bool,
 ) -> None:
-    """With the real OCR, a scanned order is accepted and a scanned boleta is not."""
+    """With the real OCR, a photo of an order passes unless anything else is next to it."""
     monkeypatch.undo()
-    pdf = PdfDocument(render_pdf(text))
-    path = tmp_path / "scan.png"
-    pdf[0].render(scale=2).to_pil().save(path)
+    photo = _photo(ORDER_TEXT)
+    if beside:
+        boleta = _photo(BOLETA_TEXT).crop((0, 0, 1190, 700)).filter(ImageFilter.GaussianBlur(blur))
+        photo.paste(boleta.rotate(angle, expand=True, fillcolor="white"), (0, 550))
+    path = tmp_path / "foto.png"
+    photo.save(path)
 
     assert (order_file_problem(path, "image/png") is None) is shared
+
+
+def _photo(text: str) -> Image.Image:
+    return PdfDocument(render_pdf(text))[0].render(scale=2).to_pil().convert("RGB")

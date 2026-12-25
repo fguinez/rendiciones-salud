@@ -64,6 +64,21 @@ def load_image(path: Path) -> Image.Image:
 
 def ocr_image(image: Image.Image) -> str:
     """Run tesseract on a PIL image and return the recognised text."""
+    return _tesseract(image)
+
+
+def ocr_word_boxes(image: Image.Image, min_confidence: float) -> list[tuple[int, int, int, int]]:
+    """Left, top, right and bottom of the words tesseract reads with that confidence (0-100)."""
+    boxes = []
+    for line in _tesseract(image, "tsv").splitlines()[1:]:
+        cells = line.split("\t")
+        if len(cells) == 12 and cells[11].strip() and float(cells[10]) >= min_confidence:
+            left, top, width, height = (int(c) for c in cells[6:10])
+            boxes.append((left, top, left + width, top + height))
+    return boxes
+
+
+def _tesseract(image: Image.Image, *output: str) -> str:
     binary = tesseract_path()
     if binary is None:
         logger.warning("tesseract not found; OCR skipped")
@@ -72,7 +87,7 @@ def ocr_image(image: Image.Image) -> str:
     image.save(buf, format="PNG")
     try:
         result = subprocess.run(
-            [binary, "stdin", "stdout", "-l", ocr_language(), "--psm", "3"],
+            [binary, "stdin", "stdout", "-l", ocr_language(), "--psm", "3", *output],
             input=buf.getvalue(),
             capture_output=True,
             timeout=OCR_TIMEOUT_S,

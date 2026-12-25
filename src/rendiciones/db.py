@@ -943,6 +943,8 @@ class Repository:
         """Link a request to the documents sent at the final click.
 
         Without any linked yet it takes the current ones; otherwise they may never have been sent.
+        Those of a deleted rendición count if its documents are here. Another one with the same N°
+        does not: both were registered by hand and each has its own boletas.
         """
         conn.execute(
             "UPDATE OR REPLACE submitted_documents SET request_id = ? "
@@ -952,8 +954,14 @@ class Repository:
         conn.execute(
             "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "  # noqa: S608
             f"WHERE id IN (SELECT document_id FROM {_USES} WHERE rendicion_id = ?) AND NOT EXISTS "
-            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ?)",
-            (rendicion_id, portal, request_id, rendicion_id, portal, request_id),
+            "(SELECT 1 FROM submitted_documents s WHERE portal = ? AND request_id = ? AND "
+            "(s.rendicion_id = ? OR (s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "AND s.sha256 IN (SELECT sha256 FROM documents WHERE rendicion_id = ? "
+            "AND id NOT IN (SELECT document_id FROM shared_documents)))))",
+            (
+                *(rendicion_id, portal, request_id, rendicion_id),
+                *(portal, request_id, rendicion_id, rendicion_id),
+            ),
         )
 
     @staticmethod
