@@ -30,8 +30,13 @@ outlives the rendición); a browser client refuses files whose request is not re
 `documents.rendicion_id` holds one rendición. An orden médica the user explicitly shares has a
 `shared_documents` row per rendición that uses it. `services.share_order` demands the digest of the
 confirmed file and re-reads it (`recognition/order_check.py`: OCR of every page with nothing left unread, no
-payment, no folio). A request linked only by such an order is ignored if the boletas clearly differ in
-folio and fecha (`sharing.claim_doubt`); any doubt blocks. Never relax this on the document type alone.
+payment, no folio).
+
+A request linked only by such an order still blocks, until a person compares both rendiciones and says
+that the expenses are different. `distinct_expenses` keeps that per portal and pair, with `sharing.pair_token`, a
+digest of the files and values of both sides that `Repository.earlier_requests` recomputes: any change voids it.
+The guard raises `UncomparedExpenseError` and the pipeline leaves the status alone (`uncompared`). OCR, folio,
+fecha and monto only give warnings (`sharing.pair_warnings`). Never let them permit a send.
 
 ## State machine
 
@@ -66,7 +71,7 @@ continúa).
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
 | `rut.py` | RUT parsing, check digit, formatting |
-| `sharing.py` | When a shared orden médica does not tie two rendiciones together |
+| `sharing.py` | Comparison of two rendiciones that share an orden médica |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |
 | `automation/fake.py` | `FakeColmenaClient`, `FakeChubbClient`: in-memory, approve everything, ids like `COLMENA-00001` |
