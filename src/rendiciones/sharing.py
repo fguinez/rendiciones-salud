@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
+from typing import Any
 
 from rendiciones.domain import (
     EDITABLE_STATUSES,
@@ -96,6 +97,32 @@ def require_unsent(status: str, rendicion_id: int) -> None:
     """Refuse if a running pass sent the rendición while the file was being read."""
     if status not in EDITABLE_STATUSES:
         raise SharedDocumentError(f"La rendición {rendicion_id} ya se envió y no se modificó")
+
+
+def send_started(
+    history: Sequence[tuple[int, str, Mapping[str, Any]]], portal: str, request_id: str
+) -> int:
+    """Event from which the files of a rendición are those of the request.
+
+    It is the first final click after the previous request, since any of them may be the one that
+    got through, unless a person checked the portal and cleared the marker before another click.
+    Without clicks (registered by hand) it is the registration. In doubt, the earliest one.
+    """
+    clicks: list[int] = []
+    first_click = 0
+    cleared = False
+    for at, kind, detail in history:
+        if kind == f"{portal}_enviada":
+            if request_id and detail.get("request_id") == request_id:
+                return clicks[0] if clicks else at
+            clicks, cleared = [], False
+        elif kind == f"{portal}_marcador_borrado":
+            cleared = True
+        elif kind == f"{portal}_marcador" and detail.get("state") == "final_click":
+            first_click = first_click or at
+            clicks = [at] if cleared else [*clicks, at]
+            cleared = False
+    return clicks[0] if clicks and not request_id else first_click
 
 
 def order_fields_problem(doc: DocumentView) -> str | None:
