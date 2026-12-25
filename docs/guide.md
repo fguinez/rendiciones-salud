@@ -162,7 +162,10 @@ Etapa 1: Colmena   →   Etapa 2: Chubb + Abono Colmena   →   Etapa 3: Abono C
   en `data/bank.json`.
 - **Cómo se calza.** Solo cuentan los abonos de esa aseguradora que llegaron después del
   envío. Un abono confirma la combinación más pequeña de rendiciones aprobadas pendientes
-  cuyos montos suman exactamente su monto (una aseguradora puede pagar varias juntas). Un abono ya usado no vuelve a usarse.
+  cuyos montos suman exactamente su monto (una aseguradora puede pagar varias juntas). Si
+  varias calzan, gana la más antigua. El monto exacto de una sola rendición se busca entre
+  todas las pendientes; las combinaciones, solo entre las 16 más antiguas. Un abono ya usado
+  no vuelve a usarse.
 - **Estados del nodo.** Pendiente (la aseguradora aún no aprueba) · Esperando abono ·
   Abonado (con el ID Transacción del banco) · No llegó (pasaron los días de espera) · Sin
   abono (rechazada o monto 0). Un abono que llega tarde igual pasa a Abonado.

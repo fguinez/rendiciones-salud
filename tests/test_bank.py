@@ -16,7 +16,13 @@ from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.bank import BankError, BankMovement
 from rendiciones.bank import cartola as ct
 from rendiciones.bank.fake import FakeBankClient
-from rendiciones.bank.matching import Expected, glosa_matches, match_transfers, rut_in_glosa
+from rendiciones.bank.matching import (
+    MAX_CANDIDATES,
+    Expected,
+    glosa_matches,
+    match_transfers,
+    rut_in_glosa,
+)
 from rendiciones.bank.settings import (
     DEFAULT_WAIT_DAYS,
     BankSettings,
@@ -195,6 +201,39 @@ def test_match_transfer_paying_several_rendiciones() -> None:
     )
 
     assert [sorted(e.rendicion_id for e in m.expected) for m in matches] == [[1, 2]]
+
+
+def test_match_single_transfer_behind_many_unmatched() -> None:
+    """Old rendiciones without a transfer never hide a newer one with an exact transfer."""
+    stuck = [Expected(i, 1000 + i, date(2026, 1, 1)) for i in range(1, MAX_CANDIDATES + 1)]
+    newest = Expected(99, 28000, date(2026, 2, 1))
+
+    matches = match_transfers([*stuck, newest], [movement(28000, date(2026, 2, 10))], is_colmena)
+
+    assert [m.expected for m in matches] == [(newest,)]
+
+
+def test_match_groups_only_among_the_oldest() -> None:
+    """The subset search stays bounded: a pair beyond the oldest candidates is not combined."""
+    stuck = [Expected(i, 1000 + i, date(2026, 1, 1)) for i in range(1, MAX_CANDIDATES + 1)]
+    pair = [Expected(98, 28000, date(2026, 2, 1)), Expected(99, 40000, date(2026, 2, 1))]
+
+    matches = match_transfers([*stuck, *pair], [movement(68000, date(2026, 2, 10))], is_colmena)
+
+    assert matches == []
+
+
+def test_match_equal_amounts_confirms_only_the_oldest() -> None:
+    """One transfer for two equal amounts pays the oldest and leaves the other pending."""
+    stuck = [Expected(i, 1000 + i, date(2026, 1, 1)) for i in range(1, MAX_CANDIDATES + 1)]
+    older = Expected(98, 28000, date(2026, 2, 1))
+    newer = Expected(97, 28000, date(2026, 2, 2))
+
+    matches = match_transfers(
+        [newer, *stuck, older], [movement(28000, date(2026, 2, 10))], is_colmena
+    )
+
+    assert [m.expected for m in matches] == [(older,)]
 
 
 @pytest.mark.parametrize(
