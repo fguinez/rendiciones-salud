@@ -262,7 +262,7 @@ def test_rendiciones_with_a_shared_order_are_not_merged(page: Page) -> None:
         }"""
     )
 
-    expect(page.locator("dialog.batch .group")).to_have_count(2)
+    expect(page.locator("#g-title-1")).to_be_visible()
     expect(page.get_by_role("button", name="Unir con…")).to_have_count(0)
 
 

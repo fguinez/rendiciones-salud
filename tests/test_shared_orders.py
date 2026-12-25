@@ -774,10 +774,10 @@ def test_api_requires_the_confirmed_file(client: TestClient, sha256: str | None)
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract no instalado")
 @pytest.mark.parametrize(("text", "shared"), [(ORDER_TEXT, True), (BOLETA_TEXT, False)])
 def test_scanned_file_is_read_with_tesseract(
-    tmp_path: Path, mocker: MockerFixture, text: str, shared: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, shared: bool
 ) -> None:
     """With the real OCR, a scanned order is accepted and a scanned boleta is not."""
-    mocker.stopall()
+    monkeypatch.undo()
     pdf = PdfDocument(render_pdf(text))
     path = tmp_path / "scan.png"
     pdf[0].render(scale=2).to_pil().save(path)

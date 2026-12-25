@@ -27,6 +27,7 @@ class GroupItem:
     monto: int | None = None
     tipo_prestacion: TipoPrestacion | None = None
     rendicion_id: int | None = None  # already assigned (existing borrador)
+    shared: bool = False  # an orden médica of several rendiciones
 
 
 @dataclass
@@ -213,7 +214,8 @@ def summarize(items: list[GroupItem]) -> Summary:
         if i.doc_type not in {DocType.COMPROBANTE_BONIFICACION, DocType.DOCUMENTO_CHUBB}
     ]
     payments = [i for i in relevant if i.doc_type in PAYMENT_TYPES]
-    dated = [i.fecha for i in (payments or relevant) if i.fecha]
+    own = [i for i in relevant if i.fecha and not i.shared]
+    dated = [i.fecha for i in (payments or own or relevant) if i.fecha]
     fecha = min(dated) if dated else None
 
     monto: int | None = None

@@ -13,7 +13,6 @@ from typing import Any
 
 from rendiciones.config import FILE_MODE
 from rendiciones.domain import (
-    EDITABLE_STATUSES,
     BankPaymentView,
     DocRole,
     DocType,
@@ -22,12 +21,11 @@ from rendiciones.domain import (
     Event,
     Extraction,
     RendicionView,
-    SharedDocumentError,
     Status,
     TipoPrestacion,
     check_transition,
 )
-from rendiciones.sharing import Claim, claim_doubt, order_fields_problem
+from rendiciones.sharing import Claim, claim_doubt, order_fields_problem, require_unsent
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rendiciones (
@@ -373,7 +371,7 @@ class Repository:
             if row is None or row["rendicion_id"] is None:
                 raise NotFoundError(f"documento {doc_id}")
             for rendicion_id in rendicion_ids:
-                self._require_still_editable(conn, rendicion_id)
+                require_unsent(self._require(conn, rendicion_id)["status"], rendicion_id)
                 self._event(
                     conn, rendicion_id, "orden_compartida", None, None, {"document_id": doc_id}
                 )
@@ -386,17 +384,12 @@ class Repository:
         """Stop using a shared document in one rendición; the others keep it."""
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._require_still_editable(conn, rendicion_id)
+            require_unsent(self._require(conn, rendicion_id)["status"], rendicion_id)
             self._hand_over(conn, rendicion_id, doc_id)
             conn.execute(
                 "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id = ?",
                 (doc_id, rendicion_id),
             )
-
-    def _require_still_editable(self, conn: sqlite3.Connection, rendicion_id: int) -> None:
-        """Refuse if a running pass sent the rendición while the file was being read."""
-        if Status(self._require(conn, rendicion_id)["status"]) not in EDITABLE_STATUSES:
-            raise SharedDocumentError(f"La rendición {rendicion_id} ya se envió y no se modificó")
 
     @staticmethod
     def _hand_over(conn: sqlite3.Connection, rendicion_id: int, doc_id: int | None = None) -> None:

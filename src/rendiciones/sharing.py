@@ -6,7 +6,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from rendiciones.domain import SUPPORT_TYPES, DocRole, DocType, DocumentView
+from rendiciones.domain import (
+    EDITABLE_STATUSES,
+    SUPPORT_TYPES,
+    DocRole,
+    DocType,
+    DocumentView,
+    SharedDocumentError,
+)
 
 _NEVER_CLAIMED = SUPPORT_TYPES | {DocType.COMPROBANTE_BONIFICACION, DocType.DOCUMENTO_CHUBB}
 
@@ -36,6 +43,12 @@ class Claim:
     @property
     def _support(self) -> list[DocumentView]:
         return [d for d in self.documents if d.role == DocRole.SOPORTE]
+
+
+def require_unsent(status: str, rendicion_id: int) -> None:
+    """Refuse if a running pass sent the rendición while the file was being read."""
+    if status not in EDITABLE_STATUSES:
+        raise SharedDocumentError(f"La rendición {rendicion_id} ya se envió y no se modificó")
 
 
 def order_fields_problem(doc: DocumentView) -> str | None:
