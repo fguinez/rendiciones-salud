@@ -36,6 +36,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    EarlierNumberError,
     IncompleteRendicionError,
     InvalidTransitionError,
     RendicionView,
@@ -390,6 +391,10 @@ def create_app(
 
     @app.exception_handler(IncompleteRendicionError)
     async def _incomplete(_: Request, exc: IncompleteRendicionError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(EarlierNumberError)
+    async def _earlier_number(_: Request, exc: EarlierNumberError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(UploadError)

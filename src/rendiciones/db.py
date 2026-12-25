@@ -18,6 +18,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    EarlierNumberError,
     Event,
     Extraction,
     RendicionView,
@@ -143,18 +144,47 @@ CREATE TABLE IF NOT EXISTS bank_payments (
 """
 
 # Rebuilds submitted_documents for requests saved without it (an older version of the app),
-# from the documents a rendición has now plus those taken out of it after the submission.
+# from the documents a rendición has now plus those taken out of it since the submission: its
+# first final click after the previous request, or the registration if it had none. A click whose
+# marker a person cleared before another one does not count, and neither does, as the previous
+# request, a N° that already was of another rendición. A marker without a click since the last N°
+# is a leftover.
 _BACKFILL_SUBMITTED_DOCUMENTS = """
-WITH requests AS (
+WITH numbers AS (
     SELECT rendicion_id, replace(kind, '_enviada', '') AS portal,
-        json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS event_id
+        json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS recorded
     FROM events WHERE kind IN ('colmena_enviada', 'chubb_enviada') GROUP BY 1, 2, 3
     UNION ALL
-    SELECT m.rendicion_id, m.portal, COALESCE(m.request_id, ''), (
-        SELECT MAX(id) FROM events WHERE rendicion_id = m.rendicion_id
-            AND kind = m.portal || '_marcador'
-            AND json_extract(detail_json, '$.state') = 'final_click'
-    ) FROM submission_markers m
+    SELECT rendicion_id, portal, COALESCE(request_id, ''), (SELECT MAX(id) + 1 FROM events)
+    FROM submission_markers
+), markers AS (
+    SELECT id, rendicion_id, replace(kind, '_marcador', '') AS portal,
+        json_extract(detail_json, '$.state') AS state
+    FROM events WHERE kind IN ('colmena_marcador', 'chubb_marcador')
+    UNION ALL
+    SELECT id, rendicion_id, replace(kind, '_marcador_borrado', ''), 'cleared'
+    FROM events WHERE kind IN ('colmena_marcador_borrado', 'chubb_marcador_borrado')
+), steps AS (
+    SELECT *, LEAD(state) OVER (PARTITION BY rendicion_id, portal ORDER BY id) AS next_state
+    FROM markers
+), requests AS (
+    SELECT r.*, COALESCE((
+        SELECT MIN(c.id) FROM steps c
+        WHERE c.rendicion_id = r.rendicion_id AND c.portal = r.portal
+            AND c.state = 'final_click' AND c.id < r.recorded
+            AND (c.next_state IS NOT 'cleared' OR NOT EXISTS (
+                SELECT 1 FROM steps n WHERE n.rendicion_id = c.rendicion_id AND n.portal = c.portal
+                    AND n.state = 'final_click' AND n.id > c.id AND n.id < r.recorded
+            ))
+            AND c.id > COALESCE((
+                SELECT MAX(p.recorded) FROM numbers p WHERE p.rendicion_id = r.rendicion_id
+                    AND p.portal = r.portal AND p.recorded < r.recorded AND NOT EXISTS (
+                        SELECT 1 FROM numbers o WHERE o.portal = p.portal
+                            AND o.request_id = p.request_id AND o.recorded < p.recorded
+                    )
+            ), 0)
+    ), r.recorded) AS event_id
+    FROM numbers r WHERE r.request_id IS NOT NULL
 )
 INSERT OR IGNORE INTO submitted_documents (rendicion_id, portal, request_id, sha256)
 SELECT r.rendicion_id, r.portal, r.request_id, d.sha256
@@ -164,10 +194,12 @@ FROM requests r JOIN documents d ON d.rendicion_id = r.rendicion_id OR d.id IN (
     SELECT j.value FROM events e, json_each(e.detail_json, '$.document_ids') j
     WHERE e.rendicion_id = r.rendicion_id AND e.kind = 'documento_quitado' AND e.id > r.event_id
 )
-WHERE r.request_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM submitted_documents s WHERE s.rendicion_id = r.rendicion_id
-        AND s.portal = r.portal AND s.request_id = r.request_id
+WHERE (r.request_id != '' OR r.event_id < r.recorded) AND NOT EXISTS (
+    SELECT 1 FROM submitted_documents s WHERE s.portal = r.portal AND s.request_id = r.request_id
+        AND (s.rendicion_id = r.rendicion_id
+            OR (s.request_id != '' AND s.rendicion_id NOT IN (SELECT id FROM rendiciones)))
 )
+ORDER BY r.event_id
 """
 
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.
@@ -659,8 +691,13 @@ class Repository:
             )
             for portal, column in _REQUEST_COLUMNS.items():
                 if updates.get(column):
+                    self._refuse_number_of_earlier_send(conn, rendicion_id, portal, updates[column])
                     self._resolve_orphans(conn, rendicion_id, portal, updates[column])
                     self._tie_documents(conn, rendicion_id, portal, updates[column])
+                    conn.execute(
+                        "DELETE FROM submission_markers WHERE rendicion_id = ? AND portal = ?",
+                        (rendicion_id, portal),
+                    )
             self._event(conn, rendicion_id, kind, current, target, detail or {})
         return self.get_rendicion(rendicion_id)
 
@@ -1100,25 +1137,49 @@ class Repository:
         )
 
     @staticmethod
+    def _refuse_number_of_earlier_send(
+        conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
+    ) -> None:
+        """Refuse to settle an interrupted send with a N° linked before it: it is not its N°.
+
+        Rows keep the rowid they got at the final click, so rowids tell which request came first.
+        """
+        row = conn.execute(
+            "SELECT 1 FROM submitted_documents p JOIN submitted_documents s "
+            "ON s.portal = p.portal AND s.request_id = ? AND s.rowid < p.rowid "
+            "WHERE p.rendicion_id = ? AND p.portal = ? AND p.request_id = ''",
+            (request_id, rendicion_id, portal),
+        ).fetchone()
+        if row is not None:
+            raise EarlierNumberError(portal, request_id, rendicion_id)
+
+    @staticmethod
     def _resolve_orphans(
         conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
     ) -> None:
-        """Give a N° registered by hand to the interrupted send of a deleted rendición.
+        """Give a new N° registered by hand to the interrupted send of a deleted rendición.
 
-        A marker means the client has just sent a new request, which confirms nothing about it.
-        Neither does an orden médica that was shared: the send was of another boleta.
+        Not if several were interrupted, as it is the N° of only one. A marker means the client
+        has just sent a new request, which confirms nothing about it. Neither does an orden médica
+        that was shared: the send was of another boleta.
         """
         conn.execute(
             "UPDATE OR REPLACE submitted_documents SET request_id = ? "
             "WHERE portal = ? AND request_id = '' "
-            "AND rendicion_id NOT IN (SELECT id FROM rendiciones) "
-            "AND rendicion_id IN (SELECT s.rendicion_id FROM submitted_documents s "
+            "AND rendicion_id = (SELECT MIN(s.rendicion_id) FROM submitted_documents s "
             "JOIN documents d ON d.sha256 = s.sha256 "
             "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '' "
-            "AND d.id NOT IN (SELECT document_id FROM shared_documents)) "
+            "AND s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "AND d.id NOT IN (SELECT document_id FROM shared_documents) "
+            "HAVING COUNT(DISTINCT s.rendicion_id) = 1) "
             "AND NOT EXISTS (SELECT 1 FROM submission_markers "
-            "WHERE rendicion_id = ? AND portal = ?)",
-            (request_id, portal, rendicion_id, portal, rendicion_id, portal),
+            "WHERE rendicion_id = ? AND portal = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM submitted_documents "
+            "WHERE portal = ? AND request_id = ?)",
+            (
+                *(request_id, portal, rendicion_id, portal),
+                *(rendicion_id, portal, portal, request_id),
+            ),
         )
 
     @staticmethod
