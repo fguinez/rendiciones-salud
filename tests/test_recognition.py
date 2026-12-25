@@ -576,6 +576,7 @@ def test_extract_amount_ignores_net_amounts_and_years(
         ("FACTURA ELECTRÓNICA (33)\nN° 4501", "4501"),
         ("BOLETA ELECTRÓNICA (N° 39)", "39"),
         ("DETALLE FACTURA ELECTRÓNICA (33) N° 77\nBOLETA ELECTRÓNICA N° 4501", None),
+        ("BOLETA ELECTRÓNICA (39)\nN° 80 DEL 22-08-2014", None),
         ("BOLETA ELECTRÓNICA (39)", None),
         ("BOLETA ELECTRÓNICA N° (39)", None),
     ],

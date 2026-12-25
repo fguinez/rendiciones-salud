@@ -654,6 +654,9 @@ def _is_mention(norm: str, match: re.Match[str]) -> bool:
     """
     line_start = norm.rfind("\n", 0, match.start()) + 1
     if re.search(_SII_CODE, match.group()):
+        # "N° 80 DEL 22-08-2014" is the SII resolution.
+        if re.match(r"-\d|\s+DEL?\s+\d", norm[match.end() :]):
+            return True
         if PAYMENT_TITLE_RE.search(norm, 0, match.start()):
             return True
         if norm[line_start : match.start()].strip(" |"):
