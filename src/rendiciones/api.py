@@ -54,7 +54,6 @@ from rendiciones.runner import (
 )
 from rendiciones.rut import normalize as normalize_rut
 from rendiciones.services import NotEditableError, RendicionService
-from rendiciones.sharing import Pair
 from rendiciones.storage import UploadError
 from rendiciones.workflow import (
     ACCOUNTS,
@@ -267,8 +266,9 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
     }
 
 
-def pair_json(pair: Pair, warnings: list[str]) -> dict[str, Any]:
-    """Serialize two rendiciones to compare them; ``token`` confirms exactly this."""
+def pair_json(service: RendicionService, rendicion_id: int, other_id: int) -> dict[str, Any]:
+    """Two rendiciones to compare them; ``token`` confirms exactly this."""
+    pair, warnings = service.pair(rendicion_id, other_id)
     return {
         "portal": pair.portal,
         "token": pair.token,
@@ -354,12 +354,8 @@ def create_app(
         service, lock, portal_clients or clients_factory(), workflows, bank=bank
     )
 
-    def full_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
-        comparisons = [asdict(c) for c in service.comparisons(r)]
-        return {**rendicion_json(r, workflow), "comparisons": comparisons}
-
     def view(r: RendicionView) -> dict[str, Any]:
-        return full_json(r, workflows.read())
+        return rendicion_json(r, workflows.read())
 
     def workflow_json(workflow: Workflow) -> dict[str, Any]:
         return {
@@ -453,7 +449,7 @@ def create_app(
     def list_rendiciones(status: Status | None = None) -> list[dict[str, Any]]:
         """List rendiciones, optionally filtered by status."""
         workflow = workflows.read()
-        return [full_json(r, workflow) for r in service.repo.list_rendiciones(status)]
+        return [rendicion_json(r, workflow) for r in service.repo.list_rendiciones(status)]
 
     @app.get("/api/rendiciones/{rendicion_id}")
     def get_rendicion(rendicion_id: int) -> dict[str, Any]:
@@ -516,10 +512,16 @@ def create_app(
         doc = service.attach_file(rendicion_id, file.file, file.filename or "archivo", role)
         return document_json(doc)
 
+    @app.get("/api/comparisons")
+    def list_comparisons() -> dict[int, list[dict[str, Any]]]:
+        """Per rendición waiting to be sent, the ones that use the same orden médica."""
+        found = {r.id: service.comparisons(r) for r in service.repo.list_rendiciones()}
+        return {rid: [asdict(c) for c in all_] for rid, all_ in found.items() if all_}
+
     @app.get("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
     def compare(rendicion_id: int, other_id: int) -> dict[str, Any]:
         """Two rendiciones that use the same orden médica, to tell their expenses apart."""
-        return pair_json(*service.pair(rendicion_id, other_id))
+        return pair_json(service, rendicion_id, other_id)
 
     @app.post("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
     def confirm_distinct(

@@ -315,6 +315,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST | `/api/documents/move` | `{"document_ids": [...], "rendicion_id"}` mover varios (null = nueva) |
 | POST | `/api/documents/{id}/uses` | `{"rendicion_ids": [...], "confirmed_sha256"}` usar una orden médica en más rendiciones |
 | DELETE | `/api/documents/{id}/uses/{rendicion_id}` | quitar la orden compartida de una rendición |
+| GET | `/api/comparisons` | por rendición por enviar, las que usan la misma orden médica y si ya se compararon |
 | GET | `/api/rendiciones/{id}/comparisons/{otra}` | dos rendiciones con la misma orden, lado a lado, con advertencias y `token` |
 | POST | `/api/rendiciones/{id}/comparisons/{otra}` | `{"token"}` confirmar que son gastos distintos; 409 si algo cambió |
 | GET | `/api/documents/{id}/file` | ver archivo |

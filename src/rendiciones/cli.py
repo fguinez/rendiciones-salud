@@ -107,6 +107,8 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
                 time.sleep(args.interval)
                 continue
             print(json.dumps(report.as_dict()), flush=True)
+            for problem in report.bank_errors:
+                print(f"Verificación de abonos: {problem}", file=sys.stderr)
             if report.uncompared:
                 ids = ", ".join(f"#{rendicion_id}" for rendicion_id in report.uncompared)
                 print(
@@ -114,8 +116,6 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
                     f"médica: {ids}",
                     file=sys.stderr,
                 )
-            for problem in report.bank_errors:
-                print(f"Verificación de abonos: {problem}", file=sys.stderr)
             for portal in report.sessions_expired:
                 print(
                     f"Sesión de {portal} expirada: inicia sesión desde Cuentas en la app "
