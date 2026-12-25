@@ -65,8 +65,8 @@ continúa).
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
-| `sharing.py` | When a shared orden médica does not tie two rendiciones together |
 | `rut.py` | RUT parsing, check digit, formatting |
+| `sharing.py` | When a shared orden médica does not tie two rendiciones together |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |
 | `automation/fake.py` | `FakeColmenaClient`, `FakeChubbClient`: in-memory, approve everything, ids like `COLMENA-00001` |
