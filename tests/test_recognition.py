@@ -240,6 +240,20 @@ def test_rules_provider_name_skips_title_and_folio() -> None:
         ("BOLETA ELECTRÓNICA\nN° 45 O1", None),
         ("BOLETA ELECTRÓNICA\nN° 45.O1", None),
         ("BOLETA ELECTRÓNICA\nN° 45 01", None),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nPago de Factura N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nSegún Boleta N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFolio médico 777", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFolio: 777", None),
+        ("BOLETA ELECTRÓNICA\nFOLIO MÉDICO 777", None),
+        ("BOLETA ELECTRÓNICA N°\n1 CONSULTA", None),
+        ("BOLETA ELECTRÓNICA N°\n28.000", None),
+        ("BOLETA ELECTRÓNICA N° 45_01", None),
+        ("BOLETA ELECTRÓNICA N° 45-01", None),
+        ("BOLETA ELECTRÓNICA N° 45. 01", None),
+        ("BOLETA ELECTRÓNICA N° 450 1", None),
+        ("BOLETA ELECTRÓNICA N° 4501 12 DE OCTUBRE DE 2026", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501 10:30", "4501"),
+        ("BOLETA ELECTRÓNICA\nPresupuesto\nN° 777", None),
         ("ORDEN MÉDICA N° 88\nSe solicita: Hemograma", "88"),
     ],
 )
@@ -272,10 +286,21 @@ def test_extract_date_keeps_emission_over_doubtful_atencion(lines: list[str]) ->
     assert result == date(2026, 10, 5)
 
 
-@pytest.mark.parametrize("line", ["VENCE 04/11/2026", "F. NAC. 01/02/2001"])
-def test_extract_date_ignores_unrelated_dates(line: str) -> None:
-    """A due date or a birth date alone leaves the fecha empty."""
-    result = extract_date([line])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["VENCE 04/11/2026"],
+        ["F. NAC. 01/02/2001"],
+        ["FECHA DE NACIMIENTO", "01/02/2001"],
+        ["VENCIMIENTO FECHA EMISION", "05/11/2026 05/10/2026"],
+        ["FECHA: L5/10/2026"],
+        ["FECHA: 1 5/10/2026"],
+        ["FECHA: 05/10/20 26"],
+    ],
+)
+def test_extract_date_ignores_unrelated_or_broken_dates(lines: list[str]) -> None:
+    """A due date, a birth date or a date broken by OCR leaves the fecha empty."""
+    result = extract_date(lines)
 
     assert result is None
 
@@ -297,6 +322,14 @@ def test_rules_folio_label_padded_with_spaces() -> None:
         ["FECHA EMISIÓN: 05/10/2026 FECHA DE ATENCIÓN: 01/10/2026"],
         ["FECHA EMISIÓN  FECHA ATENCIÓN", "05/10/2026  01/10/2026"],
         ["FECHA: 05/10/2026", "FECHA Y HORA DE LA PRESTACIÓN:", "01/10/2026 10:30"],
+        ["FECHA ATENCIÓN: JUEVES 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["FECHA ATENCIÓN (DD/MM/AAAA): 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["PACIENTE DE PRUEBA FECHA ATENCIÓN: 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        [
+            "FECHA ATENCIÓN  PRESTACIÓN  VALOR",
+            "01/10/2026  CONSULTA  $ 28.000",
+            "FECHA EMISIÓN: 05/10/2026",
+        ],
         ["FECHA ATENCIÓN:", "FECHA EMISIÓN: 01/10/2026"],
         ["FECHA EMISIÓN: 01/10/2026", "FECHA ATENCIÓN:", "Res. Ex. N° 83 de 30/08/2004"],
         ["FECHA EMISIÓN: 01/10/2026", "PRÓXIMA  FECHA DE ATENCIÓN: 20/11/2026"],
@@ -307,6 +340,10 @@ def test_rules_folio_label_padded_with_spaces() -> None:
         "one-line",
         "table",
         "split-label",
+        "weekday",
+        "format-hint",
+        "patient-before",
+        "table-with-other-columns",
         "empty-atencion",
         "atencion-then-resolution",
         "next-appointment",
@@ -379,8 +416,17 @@ def test_find_dates(line: str, expected: list[date]) -> None:
         (["Total Honorarios $:", "40.000", "Impto. Retenido:", "5.500"], 40000),
         (["Retención: $ 5.500", "Líquido a pagar: $ 34.500", "Total Honorarios $ 40.000"], 40000),
         (["Monto:", "RUT: 22.333.444-K"], None),
+        (["Total Honorarios: 40000", "Impto. Retenido: 5.500", "Total: 34.500"], 40000),
     ],
-    ids=["sii-inline", "no-currency", "split-label", "split-with-retention", "net-first", "rut"],
+    ids=[
+        "sii-inline",
+        "no-currency",
+        "split-label",
+        "split-with-retention",
+        "net-first",
+        "rut",
+        "no-dots",
+    ],
 )
 def test_extract_amount_honorarios(lines: list[str], expected: int | None) -> None:
     """The gross Total Honorarios is the amount; retention, líquido and RUTs are ignored."""
@@ -425,6 +471,19 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Subtotal $ 40.000", "Descuento $ 12.000", "Total $ 28.000"], 28000),
         (["Sub total: 40.000", "Total: 28.000"], 28000),
         (["Subtotal $ 40.000"], 40000),
+        (["S. Total $ 40.000", "Total $ 28.000"], 28000),
+        (["Total descuento $ 12.000", "Total $ 8.000"], 8000),
+        (["Subtotal $ 40.000 Total $ 28.000 Descuento $ 12.000"], 28000),
+        (["Total $ 28.000", "Monto pagado $ 30.000", "Vuelto $ 2.000"], 28000),
+        (["Consulta $ 40.000", "Total 28000"], 28000),
+        (["Total $ 990 105 puntos"], None),
+        (["Total $ 28. 000"], None),
+        (["Total $ 28'000"], None),
+        (["Total $ 28-000"], None),
+        (["Total $ Z8.000"], None),
+        (["Total $ 1.250 000"], None),
+        (["Detalle Total $ Observaciones", "Total $ 28.000"], 28000),
+        (["Total $ 28.000", "Monto autorizado, cod. 123 456"], 28000),
     ],
 )
 def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
