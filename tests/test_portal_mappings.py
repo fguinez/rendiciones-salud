@@ -17,6 +17,7 @@ from rendiciones.automation.base import (
     StatusResult,
     SubmissionResult,
 )
+from rendiciones.automation.browser import factory
 from rendiciones.automation.browser.files import (
     CHUBB_MAX_FILE,
     COLMENA_MAX_TOTAL,
@@ -50,6 +51,7 @@ from rendiciones.automation.browser.mappings import (
 )
 from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient
 from rendiciones.automation.loader import PLAYWRIGHT_SPEC, resolve_spec
+from rendiciones.config import Settings
 from rendiciones.domain import (
     DocRole,
     DocType,
@@ -579,3 +581,10 @@ def test_dry_run_pipeline_changes_nothing(service: RendicionService, lista_rendi
 def test_playwright_alias() -> None:
     """``--clients playwright`` resolves to the browser factory."""
     assert resolve_spec("playwright") == PLAYWRIGHT_SPEC
+
+
+def test_allow_duplicate_reaches_both_portals(settings: Settings) -> None:
+    """The browser factory hands the allowed ids to Colmena and to Chubb."""
+    colmena, chubb = factory(allow_duplicates=frozenset({7}), settings=settings)
+
+    assert (colmena.allow_duplicates, chubb.allow_duplicates) == ({7}, {7})

@@ -43,6 +43,7 @@ from rendiciones.automation.browser.common import (
     private_tmpdir,
     stamp,
     take_screenshot,
+    unrejected_request_error,
 )
 from rendiciones.automation.browser.files import UploadFile, prepare_colmena
 from rendiciones.automation.browser.mappings import (
@@ -344,7 +345,7 @@ class ColmenaBrowserClient:
             uploads = self._prepare(slots, work)
             page = self._open(self.urls.solicitar)
             try:
-                recovered = self._reconcile(rendicion, self.fetch_requests(page))
+                recovered = self._reconcile(page, rendicion, self.fetch_requests(page))
                 if recovered is not None:
                     return recovered
                 self._confirm_bank_account(page)
@@ -409,9 +410,13 @@ class ColmenaBrowserClient:
         return result
 
     def _reconcile(
-        self, rendicion: RendicionView, items: Sequence[Mapping[str, Any]]
+        self, page: Page, rendicion: RendicionView, items: Sequence[Mapping[str, Any]]
     ) -> SubmissionResult | None:
-        """Never double-submit: honour an existing marker and look for an earlier request."""
+        """Never double-submit: honour an existing marker and look for an earlier request.
+
+        The rendición's own request only lets it through once Colmena shows it rejected; the
+        amount search cannot tell, as it skips every request already linked to a rendición.
+        """
         known = self.ledger.known_request_ids(PORTAL)
         marker = self.ledger.get_marker(rendicion.id, PORTAL)
         if marker is not None:
@@ -436,6 +441,15 @@ class ColmenaBrowserClient:
             )
         if rendicion.id in self.allow_duplicates:
             return None
+        own_id = rendicion.colmena_request_id
+        if own_id and self._request_status(page, own_id).state != PortalState.REJECTED:
+            logger.warning("rendicion %d: own colmena request not rejected", rendicion.id)
+            raise unrejected_request_error("Colmena", own_id, rendicion.id)
+        if rendicion.monto is None:
+            raise PortalError(
+                "Falta el monto de la rendición: sin él no se puede descartar que Colmena ya "
+                "tenga esta solicitud. Complétalo antes de enviarla."
+            )
         duplicates = colmena_duplicates(
             items, monto=rendicion.monto, since=rendicion.fecha_atencion, known_ids=known
         )
@@ -693,7 +707,9 @@ class ColmenaBrowserClient:
         return self._retry_after_login(lambda: self._check_status(request_id))
 
     def _check_status(self, request_id: str) -> StatusResult:
-        page = self._open(self.urls.consultar)
+        return self._request_status(self._open(self.urls.consultar), request_id)
+
+    def _request_status(self, page: Page, request_id: str) -> StatusResult:
         item = find_colmena_request(self.fetch_requests(page), request_id)
         if item is None and request_id.isdigit():
             item = find_colmena_request(

@@ -38,6 +38,7 @@ from rendiciones.automation.browser.common import (
     private_tmpdir,
     stamp,
     take_screenshot,
+    unrejected_request_error,
 )
 from rendiciones.automation.browser.files import UploadFile, prepare_chubb
 from rendiciones.automation.browser.mappings import (
@@ -129,6 +130,7 @@ class ChubbBrowserClient:
         data_dir: Path,
         urls: ChubbUrls | None = None,
         dry_run: bool = False,
+        allow_duplicates: frozenset[int] = frozenset(),
         today: Callable[[], date] = date.today,
         now: Callable[[], datetime] = datetime.now,
         auto_login: AutoLogin | None = None,
@@ -139,6 +141,7 @@ class ChubbBrowserClient:
         self.ledger = ledger
         self.urls = urls or ChubbUrls()
         self.dry_run = dry_run
+        self.allow_duplicates = allow_duplicates
         self.today = today
         self.now = now
         self.screens_dir = data_dir / "screenshots"
@@ -281,8 +284,17 @@ class ChubbBrowserClient:
             logger.warning("rendicion %d: chubb failure screenshot not saved", rendicion_id)
 
     def _reconcile(self, rendicion: RendicionView) -> SubmissionResult | None:
+        """Honour an existing marker and refuse while an earlier request may still be live."""
         marker = self.ledger.get_marker(rendicion.id, PORTAL)
         if marker is None:
+            own_id = rendicion.chubb_request_id
+            if (
+                own_id
+                and rendicion.id not in self.allow_duplicates
+                and self._check_status(own_id).state != PortalState.REJECTED
+            ):
+                logger.warning("rendicion %d: own chubb request not rejected", rendicion.id)
+                raise unrejected_request_error("Chubb", own_id, rendicion.id)
             return None
         if marker.request_id:
             return SubmissionResult(ok=True, request_id=marker.request_id, raw={"recuperado": True})
