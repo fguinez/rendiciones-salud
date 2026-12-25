@@ -1,6 +1,6 @@
 // "Flujo" view: drag accounts into stages to define where each rendición goes.
 
-import { $, api, el, shared } from "./core.js";
+import { $, api, el, keepFocus, shared } from "./core.js";
 import { toast } from "./feedback.js";
 import { loadWorkflow, renderRoute } from "./pipeline.js";
 
@@ -95,7 +95,7 @@ function accountNote(key) {
   if (!a) return null;
   return a.configured
     ? el("span", { class: "wf-node-account ok" }, `Cuenta guardada · ${a.username_hint}`)
-    : el("a", { class: "wf-node-account missing", href: "#cuentas" }, "Sin cuenta guardada");
+    : el("a", { class: "wf-node-account missing", href: "#cuentas", "data-focus-key": `wf-${key}-account` }, "Sin cuenta guardada");
 }
 
 function editorNode(key, stageIndex) {
@@ -122,26 +122,25 @@ function editorNode(key, stageIndex) {
     document.body.classList.remove("dragging");
     for (const n of document.querySelectorAll(".over")) n.classList.remove("over");
   });
+  const tool = (action, attrs, label, run) => el("button", {
+    class: "button compact ghost", type: "button", "data-focus-key": `wf-${key}-${action}`,
+    onclick: () => { run(); revealFocused(); }, ...attrs,
+  }, label);
+  const arrow = (char) => el("span", { class: "wf-arrow", "aria-hidden": "true" }, char);
   const tools = el("div", { class: "wf-node-tools" });
   if (inFlow) {
     const alone = editor.stages[stageIndex].length === 1;
     const first = stageIndex === 0;
     const last = stageIndex === editor.stages.length - 1;
-    const left = el("button", { class: "button icon ghost", type: "button", title: "Mover a la etapa anterior",
-      "aria-label": `Mover ${spec.label} antes` }, "←");
-    left.disabled = first && alone;
-    left.addEventListener("click", () => shift(key, -1));
-    const right = el("button", { class: "button icon ghost", type: "button", title: "Mover a la etapa siguiente",
-      "aria-label": `Mover ${spec.label} después` }, "→");
-    right.disabled = last && alone;
-    right.addEventListener("click", () => shift(key, 1));
-    const remove = el("button", { class: "button icon ghost", type: "button", title: "Sacar del flujo" }, "Quitar");
-    remove.addEventListener("click", () => setStages(without(key)));
-    tools.append(left, right, remove);
+    tools.append(
+      tool("left", { title: "Mover a la etapa anterior", "aria-label": `Mover ${spec.label} antes`,
+        disabled: first && alone }, arrow("←"), () => shift(key, -1)),
+      tool("right", { title: "Mover a la etapa siguiente", "aria-label": `Mover ${spec.label} después`,
+        disabled: last && alone }, arrow("→"), () => shift(key, 1)),
+      tool("remove", { title: "Sacar del flujo" }, "Quitar", () => setStages(without(key))));
   } else {
-    const add = el("button", { class: "button icon secondary", type: "button" }, "Agregar al final");
-    add.addEventListener("click", () => insertStage(key, editor.stages.length));
-    tools.append(add);
+    tools.append(tool("add", { class: "button compact secondary" }, "Agregar al final",
+      () => insertStage(key, editor.stages.length)));
   }
   node.append(tools);
   return node;
@@ -154,7 +153,22 @@ function gap(index) {
   return node;
 }
 
+/** Scroll the focused account into view after it moves, e.g. between stacked stages. */
+function revealFocused() {
+  const node = document.activeElement.closest(".wf-node");
+  if (node) node.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/** Redraw; when the focused control is gone or disabled, focus another one of the same account. */
 function renderEditor() {
+  const before = document.activeElement.closest(".wf-node");
+  keepFocus(drawEditor);
+  if (!before || document.activeElement.closest(".wf-node")) return;
+  const next = document.querySelector(`.wf-node[data-key="${CSS.escape(before.dataset.key)}"] button:not(:disabled)`);
+  if (next) next.focus({ preventScroll: true });
+}
+
+function drawEditor() {
   const canvas = $("#wf-canvas");
   canvas.replaceChildren(el("div", { class: "wf-terminal" }, el("span", { class: "dot" }), "Rendición lista"));
   editor.stages.forEach((stage, i) => {
