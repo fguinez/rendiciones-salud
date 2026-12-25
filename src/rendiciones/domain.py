@@ -207,6 +207,19 @@ class BankPaymentView:
 
 
 @dataclass(frozen=True)
+class AmountReview:
+    """What the user already decided about a rendición's monto.
+
+    A typed monto stays reviewed until it is recomputed; a confirmed one only while the monto
+    and the boletas (``document_ids``) are the ones the user saw.
+    """
+
+    typed: bool = False
+    confirmed_monto: int | None = None
+    document_ids: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
 class RendicionView:
     """Read model of a rendición handed to portal clients and the API."""
 
@@ -235,6 +248,7 @@ class RendicionView:
     chubb_resolved_at: datetime | None
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
+    amount_review: AmountReview = AmountReview()
 
     @property
     def support_documents(self) -> tuple[DocumentView, ...]:

@@ -13,6 +13,7 @@ from rendiciones.grouping import (
     SINGLE_DOC_CONFIDENCE,
     GroupItem,
     group_items,
+    may_sum_boletas,
     summarize,
 )
 
@@ -364,3 +365,33 @@ def test_support_document_does_not_bridge_two_patients() -> None:
     groups = group_items(items)
 
     assert len(groups) == 2
+
+
+@pytest.mark.parametrize(
+    ("boletas", "monto", "expected"),
+    [
+        ([{"monto": 28000}, {"monto": 28000}], 56000, True),
+        ([{"monto": 28000, "folio": "4501"}, {"monto": 40000}], 68000, True),
+        ([{"monto": 28000}, {"monto": 40000}], 40000, False),
+        ([{"monto": 28000}, {"monto": 28000}], None, False),
+        ([{"monto": 28000}, {"monto": None}], 28000, False),
+        ([{"monto": 28000}], 28000, False),
+        ([{"monto": 28000, "folio": "4501"}, {"monto": 40000, "folio": "4502"}], 68000, False),
+        ([{"monto": 28000}, {"monto": 28000, "fecha": date(2026, 10, 9)}], 56000, False),
+    ],
+    ids=[
+        "no folios",
+        "one folio",
+        "monto of one boleta",
+        "no monto",
+        "one unread monto",
+        "lone boleta",
+        "different folios",
+        "different dates",
+    ],
+)
+def test_may_sum_boletas(boletas: list[dict[str, Any]], monto: int | None, expected: bool) -> None:
+    """Only a monto above every boleta, with a pair that cannot be told apart, is doubtful."""
+    items = [boleta(i, **fields) for i, fields in enumerate(boletas, start=1)]
+
+    assert may_sum_boletas(items, monto) is expected

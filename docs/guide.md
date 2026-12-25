@@ -241,6 +241,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST | `/api/rendiciones/{id}/status` | `{"status": "...", "error_message"}` (validado) |
 | PATCH/DELETE | `/api/rendiciones/{id}` | editar / eliminar (solo borrador o lista) |
 | POST | `/api/rendiciones/{id}/recompute` | descartar valores manuales y recalcular desde los documentos |
+| POST | `/api/rendiciones/{id}/confirm-amount` | `{"monto"}` confirma un monto que puede sumar más de una boleta (`monto_por_confirmar`); sin eso, pasar a `lista` responde 409 |
 | PUT | `/api/rendiciones/{id}/grouping` | `{"confidence", "reason"}` (restaurar agrupación al deshacer) |
 | POST | `/api/uploads` | multipart `files[]`, `paths[]`, `batch_id`, `group` |
 | POST | `/api/batches/{batch_id}/group` | agrupar un lote subido con `group=false` |
@@ -320,4 +321,6 @@ Los tests de navegador (`-m browser`) corren contra páginas locales que imitan 
   marcar una rendición como lista.
 - La agrupación es heurística; la confianza y el motivo se muestran en cada tarjeta. Si a una
   boleta le falta el folio, o dos copias del mismo folio tienen fechas o montos distintos, el grupo
-  queda con confianza baja: revisa el monto antes de marcarlo como listo.
+  queda con confianza baja: revisa el monto antes de marcarlo como listo. Si el monto
+  puede sumar más de una boleta, la app lo avisa y pide confirmarlo antes de marcarla como lista;
+  el aviso se va al confirmar, corregir el monto o separar los documentos.

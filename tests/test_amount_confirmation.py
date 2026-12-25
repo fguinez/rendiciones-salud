@@ -1,0 +1,229 @@
+"""Tests for the confirmation a monto needs when it may add up several boletas."""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Callable
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import render_pdf
+from rendiciones.domain import DocumentEdit, Status, TipoPrestacion
+from rendiciones.services import (
+    AmountNotConfirmedError,
+    NotEditableError,
+    RendicionService,
+    amount_needs_confirmation,
+)
+
+AddBoletas = Callable[..., int]
+
+
+def boleta_text(detail: str, monto: str, folio: str | None = None) -> str:
+    """An invented boleta of one provider and day; without a folio it cannot be told apart."""
+    return "\n".join(
+        [
+            "CENTRO MÉDICO EJEMPLO",
+            "RUT: 76.123.456-0",
+            "BOLETA ELECTRÓNICA",
+            *([f"N° {folio}"] if folio else []),
+            "FECHA: 05/10/2026",
+            "PACIENTE: Juan Ficticio RUT: 11.111.111-1",
+            f"{detail} $ {monto}",
+            f"TOTAL $ {monto}",
+        ]
+    )
+
+
+@pytest.fixture
+def add_boletas(service: RendicionService) -> AddBoletas:
+    """Upload boletas given as ``(detail, monto[, folio])`` joined in one rendición."""
+
+    def _add(*boletas: tuple[str, ...]) -> int:
+        batch = f"b{len(service.repo.list_rendiciones())}-{boletas[0][0]}"
+        for number, boleta in enumerate(boletas):
+            pdf = io.BytesIO(render_pdf(boleta_text(*boleta)))
+            assert service.ingest(pdf, f"boleta-{number}.pdf", None, batch).ok
+        grouping = service.group_pending(batch)
+        rid = grouping.created[0]
+        for other in grouping.created[1:]:
+            for doc in service.repo.get_rendicion(other).documents:
+                service.move_document(doc.id, rid)
+        return rid
+
+    return _add
+
+
+@pytest.fixture
+def doubtful(add_boletas: AddBoletas) -> int:
+    """A borrador whose monto (56.000) adds up two boletas without folio."""
+    return add_boletas(("CONSULTA MÉDICA", "28.000"), ("CONSULTA CONTROL", "28.000"))
+
+
+def needs(service: RendicionService, rid: int) -> bool:
+    """Whether the rendición still asks for its monto to be confirmed."""
+    return amount_needs_confirmation(service.repo.get_rendicion(rid))
+
+
+def test_unconfirmed_sum_cannot_become_lista(service: RendicionService, doubtful: int) -> None:
+    """A monto that may add up two boletas keeps the rendición in borrador."""
+    with pytest.raises(AmountNotConfirmedError, match="más de una boleta"):
+        service.set_status(doubtful, Status.LISTA)
+
+    assert service.repo.get_rendicion(doubtful).status == Status.BORRADOR
+
+
+@pytest.mark.parametrize(
+    "boletas",
+    [
+        [("CONSULTA MÉDICA", "28.000")],
+        [("CONSULTA MÉDICA", "28.000", "4501"), ("CONSULTA CONTROL", "28.000", "4502")],
+    ],
+    ids=["lone boleta without folio", "different folios"],
+)
+def test_clear_amount_needs_no_confirmation(
+    service: RendicionService, add_boletas: AddBoletas, boletas: list[tuple[str, ...]]
+) -> None:
+    """A lone boleta, or boletas known to be different, go to lista as before."""
+    rid = add_boletas(*boletas)
+
+    updated = service.set_status(rid, Status.LISTA)
+
+    assert updated.status == Status.LISTA
+
+
+def test_confirming_the_amount_allows_lista(service: RendicionService, doubtful: int) -> None:
+    """Once confirmed, the monto is recorded in the history and stops asking."""
+    service.confirm_amount(doubtful, 56000)
+
+    assert service.set_status(doubtful, Status.LISTA).status == Status.LISTA
+    assert not needs(service, doubtful)
+    events = [e for e in service.repo.events(doubtful) if e.kind == "monto_confirmado"]
+    assert [e.detail["monto"] for e in events] == [56000]
+
+
+def test_confirming_a_stale_amount_is_refused(service: RendicionService, doubtful: int) -> None:
+    """A confirmation of a monto that is no longer the current one does not count."""
+    with pytest.raises(AmountNotConfirmedError, match="cambió"):
+        service.confirm_amount(doubtful, 28000)
+
+    assert needs(service, doubtful)
+
+
+def test_typing_the_amount_clears_the_doubt(service: RendicionService, doubtful: int) -> None:
+    """A monto typed by the user is reviewed, even when it equals the sum."""
+    service.edit(doubtful, monto=56000)
+
+    assert not needs(service, doubtful)
+
+
+def test_editing_another_field_keeps_the_doubt(service: RendicionService, doubtful: int) -> None:
+    """Changing only the tipo says nothing about the monto."""
+    service.edit(doubtful, tipo_prestacion=TipoPrestacion.OTRO)
+
+    assert needs(service, doubtful)
+
+
+def test_recomputing_asks_again_after_an_edit(service: RendicionService, doubtful: int) -> None:
+    """Dropping the typed monto brings back the sum, and its doubt."""
+    service.edit(doubtful, monto=28000)
+
+    service.recompute(doubtful)
+
+    assert needs(service, doubtful)
+
+
+def test_splitting_the_boletas_clears_the_doubt(service: RendicionService, doubtful: int) -> None:
+    """With one boleta each, neither rendición adds anything up."""
+    docs = service.repo.get_rendicion(doubtful).documents
+
+    other = service.move_document(docs[1].id, None)
+
+    assert not needs(service, doubtful)
+    assert not needs(service, other.id)
+
+
+def test_another_boleta_voids_the_confirmation(
+    service: RendicionService, add_boletas: AddBoletas, doubtful: int
+) -> None:
+    """Moving a third boleta into a confirmed lista asks again and returns it to borrador."""
+    service.confirm_amount(doubtful, 56000)
+    service.set_status(doubtful, Status.LISTA)
+    third = add_boletas(("KINESIOLOGÍA", "40.000", "4503"))
+    doc = service.repo.get_rendicion(third).documents[0]
+
+    target = service.move_document(doc.id, doubtful)
+
+    assert target.monto == 96000
+    assert target.status == Status.BORRADOR
+    assert amount_needs_confirmation(target)
+
+
+def test_document_edit_that_makes_the_amount_doubtful_demotes(
+    service: RendicionService, add_boletas: AddBoletas
+) -> None:
+    """A lista rendición returns to borrador when a boleta loses its folio."""
+    rid = add_boletas(("CONSULTA MÉDICA", "28.000", "4501"), ("CONSULTA CONTROL", "28.000", "4502"))
+    service.set_status(rid, Status.LISTA)
+    doc = service.repo.get_rendicion(rid).documents[0]
+
+    service.edit_document(doc.id, DocumentEdit(folio=None, sent=frozenset({"folio"})))
+
+    assert service.repo.get_rendicion(rid).status == Status.BORRADOR
+    assert needs(service, rid)
+
+
+def test_error_retry_needs_the_confirmation(service: RendicionService, doubtful: int) -> None:
+    """Retrying from error does not skip the question."""
+    service.set_status(doubtful, Status.ERROR, "Falla de prueba")
+
+    with pytest.raises(AmountNotConfirmedError):
+        service.set_status(doubtful, Status.LISTA)
+
+    service.confirm_amount(doubtful, 56000)
+    assert not needs(service, doubtful)
+
+
+def test_sent_rendicion_cannot_be_confirmed(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """After it was sent there is nothing left to confirm."""
+    service.repo.transition(lista_rendicion, Status.COLMENA_ENVIADA, kind="estado", detail={})
+
+    with pytest.raises(NotEditableError):
+        service.confirm_amount(lista_rendicion, 28000)
+
+
+@pytest.fixture
+def uploaded(client: TestClient) -> int:
+    """A rendición with a doubtful monto, uploaded through the API."""
+    files = [
+        ("files", (f"{n}.pdf", render_pdf(boleta_text(detail, "28.000")), "application/pdf"))
+        for n, detail in enumerate(["CONSULTA MÉDICA", "CONSULTA CONTROL"])
+    ]
+    client.post("/api/uploads", files=files).raise_for_status()
+    [rendicion] = client.get("/api/rendiciones").json()
+    assert rendicion["monto_por_confirmar"] is True
+    return rendicion["id"]
+
+
+def test_api_refuses_lista_until_confirmed(client: TestClient, uploaded: int) -> None:
+    """The status endpoint answers 409 until the monto is confirmed."""
+    url = f"/api/rendiciones/{uploaded}"
+
+    refused = client.post(f"{url}/status", json={"status": "lista"})
+    confirmed = client.post(f"{url}/confirm-amount", json={"monto": 56000})
+    accepted = client.post(f"{url}/status", json={"status": "lista"})
+
+    assert refused.status_code == 409
+    assert "más de una boleta" in refused.json()["detail"]
+    assert confirmed.json()["monto_por_confirmar"] is False
+    assert accepted.json()["status"] == "lista"
+
+
+def test_api_refuses_a_stale_confirmation(client: TestClient, uploaded: int) -> None:
+    """Confirming a monto other than the current one answers 409."""
+    response = client.post(f"/api/rendiciones/{uploaded}/confirm-amount", json={"monto": 28000})
+
+    assert response.status_code == 409
