@@ -100,7 +100,7 @@ export function comparisonsBox(r, preview) {
   const all = comparisonsOf(r);
   if (!all.length) return null;
   const button = (c, label) => el("button", {
-    class: c.confirmed ? "link-button" : "button small", type: "button", "data-focus-key": `compare-${r.id}-${c.rendicion_id}`,
+    class: c.confirmed ? "link-button" : `button small${c.required ? "" : " secondary"}`, type: "button", "data-focus-key": `compare-${r.id}-${c.rendicion_id}`,
     onclick: (e) => busy(e.currentTarget, () => openCompareDialog(r, c.rendicion_id, preview)),
   }, label);
   const open = all.filter((c) => !c.confirmed);
