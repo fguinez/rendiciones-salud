@@ -150,6 +150,7 @@ export const LABELS = {
     liquidacion_adjuntada: "Liquidación de Chubb adjuntada",
     colmena_enviada: "Enviada a Colmena", colmena_resultado: "Resultado de Colmena",
     chubb_enviada: "Enviada a Chubb", chubb_resultado: "Resultado de Chubb",
+    consulta_fallida: "No se pudo consultar el estado", consulta_recuperada: "La consulta de estado volvió a funcionar",
     dry_run: "Prueba sin enviar", error: "Error",
     abono_abonado: "Abono confirmado en el banco", abono_no_llego: "El abono no llegó a tiempo",
   },

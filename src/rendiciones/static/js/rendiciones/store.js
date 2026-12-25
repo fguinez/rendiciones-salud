@@ -84,10 +84,16 @@ export function missingFields(r) {
   ].filter(Boolean);
 }
 
+const SENT = new Set(["colmena_enviada", "chubb_enviada"]);
+
 /** Why a rendición cannot move forward, most important first. */
 export function blockers(r) {
   const out = [];
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
+  if (SENT.has(r.status) && r.error_message) {
+    const reason = r.error_message.replace(/\.$/, "");
+    out.push({ level: "warn", text: `No se pudo consultar el estado: ${reason}. Sigue enviada y se consulta de nuevo en la próxima pasada; no la envíes otra vez.` });
+  }
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
   if (r.status === "borrador") {
@@ -105,7 +111,6 @@ export function blockers(r) {
   return out;
 }
 
-const SENT = new Set(["colmena_enviada", "chubb_enviada"]);
 const ACTIVE_NODE = new Set(["pendiente", "por_enviar", "en_revision"]);
 
 // Approved and no workflow node (next insurer, abono) still pending or waiting.

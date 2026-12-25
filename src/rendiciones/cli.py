@@ -106,6 +106,14 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
                 time.sleep(args.interval)
                 continue
             print(json.dumps(report.as_dict()), flush=True)
+            if report.poll_errors:
+                ids = ", ".join(f"#{rendicion_id}" for rendicion_id in report.poll_errors)
+                print(
+                    f"No se pudo consultar el estado de: {ids}. Siguen como enviadas y se "
+                    "consultan de nuevo en la próxima pasada; no las envíes otra vez. "
+                    "El motivo está en la app.",
+                    file=sys.stderr,
+                )
             for problem in report.bank_errors:
                 print(f"Verificación de abonos: {problem}", file=sys.stderr)
             for portal in report.sessions_expired:

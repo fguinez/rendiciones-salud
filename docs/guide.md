@@ -135,10 +135,17 @@ Seguridad ante dobles envíos:
   `colmena-ID-error-<fecha>.png` en `screenshots/` dentro de la carpeta de datos, solo en tu
   equipo.
 
-Si la sesión expiró y no se pudo volver a iniciar con la cuenta guardada, la rendición en
-curso pasa a `error` con el mensaje "inicia sesión desde Cuentas o con
-`rendiciones login colmena`" (o `chubb`) y ese portal se omite en el resto de la pasada.
-Después de iniciar sesión, devuelve la rendición a su estado anterior desde la interfaz o con
+Si falla la **consulta de estado** de una rendición ya enviada (portal caído, sesión expirada),
+la rendición sigue en `colmena_enviada` o `chubb_enviada` y la próxima pasada la consulta de
+nuevo: no hay que reenviarla. Mientras la consulta falle, el motivo aparece en la rendición,
+que queda en **Requiere atención**; el historial guarda desde cuándo falla. Cada pasada también
+la informa en el panel de envío y, por consola, en `poll_errors` y en un aviso.
+
+Si la sesión expiró y no se pudo volver a iniciar con la cuenta guardada, el mensaje es "inicia
+sesión desde Cuentas o con `rendiciones login colmena`" (o `chubb`) y ese portal se omite en el
+resto de la pasada. Si pasó al consultar un estado, basta con iniciar sesión. Si pasó al enviar
+o al descargar el comprobante, la rendición en curso queda en `error`: después de iniciar
+sesión, devuélvela a su estado anterior desde la interfaz o con
 `POST /api/rendiciones/{id}/status`.
 
 ## Verificación de abonos en el Banco de Chile (opcional)
