@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import os
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -10,8 +12,10 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+import pillow_heif
 import pytest
 import uvicorn
+from PIL import Image
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
 
@@ -290,6 +294,14 @@ def _compare(page: Page) -> Locator:
     return dialog
 
 
+def _open_files(page: Page, dialog: Locator) -> None:
+    """Open every file of the comparison, which is what counts without a PDF viewer."""
+    for link in dialog.get_by_role("link", name="Abrir").all():
+        with page.expect_popup() as popup:
+            link.click()
+        popup.value.close()
+
+
 def test_expenses_are_compared_with_the_keyboard(page: Page, app_url: str) -> None:
     """Both sides are shown, and only the explicit statement lets the second one go."""
     _send_first(page, app_url)
@@ -301,6 +313,11 @@ def test_expenses_are_compared_with_the_keyboard(page: Page, app_url: str) -> No
         expect(dialog).to_contain_text(text.lstrip("0"))
     expect(dialog.get_by_role("group", name="Por qué podrían ser")).to_contain_text("un monto")
     save = dialog.get_by_role("button", name="Confirmar que son distintos")
+    save.focus()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("alert")).to_have_text("Antes de confirmar, mira o abre cada archivo")
+    expect(dialog.get_by_role("link", name="Abrir").first).to_be_focused()
+    _open_files(page, dialog)
     save.focus()
     page.keyboard.press("Enter")
     expect(dialog.get_by_role("alert")).to_have_text("Confirma que miraste los archivos")
@@ -345,6 +362,7 @@ def test_comparison_that_changed_is_shown_again(page: Page, app_url: str) -> Non
         json={"monto": 28000},
         headers={CSRF_HEADER: CSRF_VALUE},
     ).raise_for_status()
+    _open_files(page, dialog)
     dialog.get_by_role("checkbox").check()
 
     dialog.get_by_role("button", name="Confirmar que son distintos").click()
@@ -352,6 +370,78 @@ def test_comparison_that_changed_is_shown_again(page: Page, app_url: str) -> Non
     expect(dialog.get_by_role("alert")).to_contain_text("vuelve a compararlas")
     expect(dialog).to_contain_text("28.000")
     expect(dialog.get_by_role("checkbox")).not_to_be_checked()
+    expect(dialog.get_by_role("checkbox")).to_be_disabled()
+
+
+def _replace_boleta(app_url: str, rendicion_id: int, name: str, color: str) -> None:
+    """Leave a HEIC photo as the only boleta of a rendición."""
+    api = httpx.Client(base_url=app_url, headers={CSRF_HEADER: CSRF_VALUE})
+    heic = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (600, 800), color)).save(heic, format="HEIF")
+    api.post("/api/uploads", files=[("files", (name, heic.getvalue()))]).raise_for_status()
+    documents = [d for r in api.get("/api/rendiciones").json() for d in r["documents"]]
+    [photo] = [d for d in documents if d["original_name"] == name]
+    api.post(
+        f"/api/documents/{photo['id']}/move", json={"rendicion_id": rendicion_id}
+    ).raise_for_status()
+    for d in api.get(f"/api/rendiciones/{rendicion_id}").json()["documents"]:
+        if d["original_name"] in ("boleta.pdf", "otra.pdf"):
+            api.delete(f"/api/documents/{d['id']}").raise_for_status()
+
+
+def test_photos_count_once_they_were_on_screen(page: Page, app_url: str) -> None:
+    """HEIC photos are shown, and the box opens only after scrolling to each one."""
+    _share(page)
+    for rendicion_id, color in ((1, "white"), (2, "beige")):
+        _replace_boleta(app_url, rendicion_id, f"foto-{rendicion_id}.heic", color)
+    page.set_viewport_size({"width": 375, "height": 600})
+    page.goto(f"{app_url}/#rendiciones?r=2")
+    page.reload()
+    dialog = _compare(page)
+    photos = dialog.locator(".doc-preview img")
+    expect(photos).to_have_count(2)
+
+    photos.first.scroll_into_view_if_needed()
+    expect(dialog.get_by_role("status")).to_have_text(
+        "Para confirmar falta mirar o abrir: foto-1.heic (#1)."
+    )
+    expect(dialog.get_by_role("checkbox")).to_be_disabled()
+    photos.last.scroll_into_view_if_needed()
+
+    expect(dialog.get_by_role("checkbox")).to_be_enabled()
+    assert photos.last.evaluate("(i) => i.naturalWidth") == 600
+
+
+def test_unreadable_photo_can_still_be_opened(page: Page, app_url: str) -> None:
+    """If there is no preview, opening the original counts, so nobody gets stuck."""
+    _share(page)
+    for rendicion_id, color in ((1, "white"), (2, "beige")):
+        _replace_boleta(app_url, rendicion_id, f"foto-{rendicion_id}.heic", color)
+    page.route("**/preview", lambda route: route.fulfill(status=415, json={}))
+    page.goto(f"{app_url}/#rendiciones?r=2")
+    page.reload()
+    dialog = _compare(page)
+    expect(dialog.get_by_text("Vista previa no disponible aquí")).to_have_count(2)
+    expect(dialog.get_by_role("checkbox")).to_be_disabled()
+
+    for link in dialog.get_by_role("link", name="Abrir").all():
+        expect(link).to_have_attribute("href", re.compile("/file$"))
+        link.click()
+
+    expect(dialog.get_by_role("checkbox")).to_be_enabled()
+
+
+def test_missing_file_cannot_be_confirmed(page: Page, app_url: str, settings: Settings) -> None:
+    """The dialog says which file is not on disk and how to get it back."""
+    _send_first(page, app_url)
+    for stored in settings.files_dir.rglob("*.pdf"):
+        stored.unlink()
+
+    dialog = _compare(page)
+
+    expect(dialog.get_by_text("El archivo no está en el disco.")).to_have_count(2)
+    expect(dialog.get_by_role("status")).to_contain_text("Vuelve a subir ese mismo archivo")
+    expect(dialog.get_by_role("checkbox")).to_be_disabled()
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
@@ -369,10 +459,14 @@ def test_comparison_is_readable_and_fits_a_phone(
     dialog.get_by_role("button", name="Confirmar que son distintos").click()
     for css in ("#compare-help", ".callout li span", "h3", "h4", ".small-print", "dt", "dd"):
         ratios[css] = dialog.locator(css).first.evaluate(CONTRAST)
-    for css in (".share-confirm span", "#compare-error"):
+    for css in (".share-confirm span", "#compare-left", "#compare-error"):
         ratios[css] = dialog.locator(css).evaluate(CONTRAST)
     assert {css: r for css, r in ratios.items() if r < MIN_CONTRAST} == {}
     assert dialog.evaluate("(d) => d.scrollWidth <= d.clientWidth")
+    for button in dialog.locator(".dialog-actions button").all():
+        box = button.bounding_box()
+        assert box is not None
+        assert box["x"] >= dialog.evaluate("(d) => d.getBoundingClientRect().x")
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])

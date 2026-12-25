@@ -218,16 +218,21 @@ function fieldTag(d, name) {
 }
 
 function preview(d) {
-  const url = `/api/documents/${d.id}/file`;
+  const heic = d.mime === "image/heic"; // most browsers cannot show it
+  const file = `/api/documents/${d.id}/file`;
+  const url = heic ? `/api/documents/${d.id}/preview` : file;
   const open = el("a", { class: "button ghost small", href: url, target: "_blank", rel: "noopener" }, icon("external"), "Abrir");
   let body;
-  if (/^image\/(png|jpe?g|webp|gif)$/.test(d.mime)) {
-    body = el("img", { src: url, alt: `Vista previa de ${d.original_name}`, loading: "lazy" });
+  const none = () => el("div", { class: "preview-empty" }, icon("file"), el("span", {}, "Vista previa no disponible aquí"));
+  if (heic || /^image\/(png|jpe?g|webp|gif)$/.test(d.mime)) {
+    body = el("img", { src: url, alt: `Vista previa de ${d.original_name}`, loading: "lazy", onerror: (e) => {
+      open.href = file;
+      e.currentTarget.replaceWith(none());
+    } });
   } else if (d.mime === "application/pdf") {
     body = el("iframe", { src: `${url}#toolbar=0&navpanes=0&view=FitH`, title: `Vista previa de ${d.original_name}`, loading: "lazy" });
   } else {
-    body = el("div", { class: "preview-empty" }, icon("file"), el("span", {}, "Vista previa no disponible aquí"),
-      el("a", { href: url, target: "_blank", rel: "noopener" }, "Abrir el documento en otra pestaña"));
+    body = none();
   }
   return el("div", { class: "doc-preview" }, body, el("div", { class: "preview-bar" }, open));
 }

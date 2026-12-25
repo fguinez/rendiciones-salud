@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import uuid
@@ -44,6 +45,7 @@ from rendiciones.domain import (
 from rendiciones.locking import AutomationBusyError, AutomationLock
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
 from rendiciones.recognition.base import Classifier
+from rendiciones.recognition.text import load_image
 from rendiciones.runner import (
     BankFactory,
     ClientsFactory,
@@ -281,7 +283,9 @@ def pair_json(service: RendicionService, rendicion_id: int, other_id: int) -> di
                 "tipo_prestacion": side.rendicion.tipo_prestacion,
                 "fecha_atencion": side.rendicion.fecha_atencion,
                 "monto": side.rendicion.monto,
-                "documents": [document_json(d) for d in side.documents],
+                "documents": [
+                    {**document_json(d), "available": d.path.is_file()} for d in side.documents
+                ],
             }
             for side in pair.sides
         ],
@@ -581,13 +585,32 @@ def create_app(
         service.delete_document(doc_id)
         return {"deleted": doc_id}
 
-    @app.get("/api/documents/{doc_id}/file")
-    def document_file(doc_id: int) -> FileResponse:
-        """Serve the stored file (inline)."""
+    def stored_document(doc_id: int) -> DocumentView:
         doc = service.repo.get_document(doc_id)
         if settings.files_dir.resolve() not in doc.path.resolve().parents:
             raise HTTPException(404, "Archivo no disponible")
+        if not doc.path.is_file():
+            raise HTTPException(404, "El archivo no está en el disco: vuelve a subirlo")
+        return doc
+
+    @app.get("/api/documents/{doc_id}/file")
+    def document_file(doc_id: int) -> FileResponse:
+        """Serve the stored file (inline)."""
+        doc = stored_document(doc_id)
         return FileResponse(doc.path, media_type=doc.mime, content_disposition_type="inline")
+
+    @app.get("/api/documents/{doc_id}/preview")
+    def document_preview(doc_id: int) -> Response:
+        """An image as JPEG, for the formats that browsers do not show (HEIC)."""
+        doc = stored_document(doc_id)
+        if not doc.mime.startswith("image/"):
+            raise HTTPException(415, "Solo las imágenes tienen esta vista previa")
+        jpeg = io.BytesIO()
+        try:
+            load_image(doc.path).save(jpeg, "JPEG", quality=90)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(415, "No se pudo leer la imagen") from exc
+        return Response(jpeg.getvalue(), media_type="image/jpeg")
 
     @app.get("/api/accounts")
     def list_accounts() -> list[dict[str, Any]]:
