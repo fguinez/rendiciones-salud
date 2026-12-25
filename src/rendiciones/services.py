@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from rendiciones.config import Settings, prepare_data_dir
-from rendiciones.db import Repository
+from rendiciones.db import DuplicateDocumentError, Repository
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -114,34 +114,41 @@ class RendicionService:
             return FileResult(name=name, ok=False, error=str(exc))
         existing = self.repo.find_document_by_sha(stored.sha256)
         if existing is not None:
-            logger.info("duplicate upload of document %d", existing.id)
-            return FileResult(
-                name=name,
-                ok=True,
-                document_id=existing.id,
-                duplicate=True,
-                doc_type=existing.extraction.doc_type.value,
-                rendicion_id=existing.rendicion_id,
-            )
+            return self._duplicate(name, existing)
         text, method = extract_text(stored.path, stored.mime)
         extraction = self.classifier.classify(
             RecognitionInput(path=stored.path, mime=stored.mime, text=text, folder=folder)
         )
-        doc_id = self.repo.add_document(
-            sha256=stored.sha256,
-            original_name=name,
-            folder=folder,
-            path=stored.path,
-            mime=stored.mime,
-            size=stored.size,
-            extraction=extraction,
-            batch_id=batch_id,
-        )
+        try:
+            doc_id = self.repo.add_document(
+                sha256=stored.sha256,
+                original_name=name,
+                folder=folder,
+                path=stored.path,
+                mime=stored.mime,
+                size=stored.size,
+                extraction=extraction,
+                batch_id=batch_id,
+            )
+        except DuplicateDocumentError as exc:
+            return self._duplicate(name, exc.existing)
         logger.info(
             "document %d ingested (method=%s, classifier=%s)", doc_id, method, extraction.classifier
         )
         return FileResult(
             name=name, ok=True, document_id=doc_id, doc_type=extraction.doc_type.value
+        )
+
+    def _duplicate(self, name: str, existing: DocumentView) -> FileResult:
+        """Report an already stored file."""
+        logger.info("duplicate upload of document %d", existing.id)
+        return FileResult(
+            name=name,
+            ok=True,
+            document_id=existing.id,
+            duplicate=True,
+            doc_type=existing.extraction.doc_type.value,
+            rendicion_id=existing.rendicion_id,
         )
 
     # ---------------------------------------------------------------- grouping

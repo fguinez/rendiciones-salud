@@ -150,6 +150,14 @@ class NotFoundError(LookupError):
     """Raised when a rendición or document does not exist."""
 
 
+class DuplicateDocumentError(ValueError):
+    """Raised when inserting a file whose digest is already stored."""
+
+    def __init__(self, existing: DocumentView) -> None:
+        super().__init__(f"document {existing.id} already has this digest")
+        self.existing = existing
+
+
 def utcnow() -> datetime:
     """Current UTC time (seconds precision)."""
     return datetime.now(UTC).replace(microsecond=0)
@@ -215,7 +223,11 @@ class Repository:
         rendicion_id: int | None = None,
         role: DocRole = DocRole.SOPORTE,
     ) -> int:
-        """Insert a document and return its id."""
+        """Insert a document and return its id.
+
+        Raises DuplicateDocumentError if the digest is already stored, e.g. by a
+        simultaneous upload of the same file.
+        """
         ex = extraction
         with self.connect() as conn:
             cur = conn.execute(
@@ -223,7 +235,8 @@ class Repository:
                     stored_path, mime, size, role, doc_type, provider_name, provider_rut,
                     patient_rut, fecha, monto, folio, tipo_prestacion, confidence, classifier,
                     extras_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sha256) DO NOTHING""",
                 (
                     rendicion_id,
                     batch_id,
@@ -248,6 +261,9 @@ class Repository:
                     utcnow().isoformat(),
                 ),
             )
+            if cur.rowcount == 0:
+                row = conn.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+                raise DuplicateDocumentError(self._doc(row))
             return int(cur.lastrowid or 0)
 
     def get_document(self, doc_id: int) -> DocumentView:

@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from conftest import PdfFactory
 from rendiciones.config import CSRF_HEADER
+from rendiciones.domain import Extraction
+from rendiciones.recognition.base import RecognitionInput
 
 PDF = "application/pdf"
 
@@ -103,6 +105,32 @@ def test_upload_dedupes(client: TestClient, pdf_of: PdfFactory) -> None:
     assert second["files"][0]["document_id"] == first["document_id"]
     assert len(second["duplicates"]) == 1
     assert len(client.get("/api/rendiciones").json()) == 1
+
+
+def test_simultaneous_upload_of_the_same_file_is_a_duplicate(
+    client: TestClient, pdf_of: PdfFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Losing the insert to an identical upload answers 200 with the stored document."""
+    assert isinstance(client.app, FastAPI)
+    classifier = client.app.state.service.classifier
+    classify = classifier.classify
+    data = pdf_of("receta")
+    winners: list[Any] = []
+
+    def classify_after_rival(item: RecognitionInput) -> Extraction:
+        monkeypatch.setattr(classifier, "classify", classify)
+        winners.append(upload(client, [("a.pdf", data)]).json()["files"][0])
+        return classify(item)
+
+    monkeypatch.setattr(classifier, "classify", classify_after_rival)
+    response = upload(client, [("b.pdf", data)])
+
+    result = response.json()["files"][0]
+    assert response.status_code == 200
+    assert not winners[0]["duplicate"]
+    assert result["duplicate"]
+    assert result["document_id"] == winners[0]["document_id"]
+    assert result["rendicion_id"] == winners[0]["rendicion_id"]
 
 
 def test_upload_size_limit(client: TestClient) -> None:
