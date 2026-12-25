@@ -235,6 +235,11 @@ def test_rules_provider_name_skips_title_and_folio() -> None:
         ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nAnula Boleta N° 100", "4501"),
         ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nReferencia\nBoleta N° 100", "4501"),
         ("COMPROBANTE DE BONIFICACIÓN\nRef. Boleta N° 4501", "4501"),
+        ("BOLETA DE VENTAS Y SERVICIOS NO AFECTOS O EXENTOS DE IVA ELECTRÓNICA N° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 45O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45 O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45.O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45 01", None),
         ("ORDEN MÉDICA N° 88\nSe solicita: Hemograma", "88"),
     ],
 )
@@ -243,6 +248,36 @@ def test_rules_folio_needs_a_document_context(text: str, expected: str | None) -
     result = extract_from_text(text)
 
     assert result.folio == expected
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["FECHA DE ATENCIÓN:", "PAGAR HASTA 04/11/2026"],
+        ["FECHA DE ATENCIÓN:", "CONTROL 01/09/2026"],
+        ["FECHA DE ATENCIÓN:", "F. NAC. 01/02/2001"],
+        ["FECHA DE ATENCIÓN AGENDADA: 01/09/2026"],
+        ["PROX FECHA ATENCIÓN: 01/09/2026"],
+        ["VENCE 01/09/2026 FECHA ATENCIÓN"],
+        ["FECHA DE ATENCIÓN: 05/11/2026"],
+    ],
+    ids=["due-date", "control", "birth", "scheduled", "next", "date-before", "after-emission"],
+)
+def test_extract_date_keeps_emission_over_doubtful_atencion(lines: list[str]) -> None:
+    """A date that may not be the fecha de atención never replaces the emission date."""
+    norm_lines = [normalize_text(line) for line in ["FECHA EMISIÓN: 05/10/2026", *lines]]
+
+    result = extract_date(norm_lines)
+
+    assert result == date(2026, 10, 5)
+
+
+@pytest.mark.parametrize("line", ["VENCE 04/11/2026", "F. NAC. 01/02/2001"])
+def test_extract_date_ignores_unrelated_dates(line: str) -> None:
+    """A due date or a birth date alone leaves the fecha empty."""
+    result = extract_date([line])
+
+    assert result is None
 
 
 def test_rules_folio_label_padded_with_spaces() -> None:
@@ -370,6 +405,33 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
     norm_lines = [normalize_text(line) for line in lines]
 
     total, _ = extract_amount(norm_lines, DocType.FACTURA)
+
+    assert total == expected
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["Total $ 28,000"], 28000),
+        (["Total $ 28 000"], 28000),
+        (["Total 28,000"], 28000),
+        (["Total $ 1,250,000"], 1250000),
+        (["Total $ 28.000,00"], 28000),
+        (["Total $ 28.000.-"], 28000),
+        (["Total $ 28.O00"], None),
+        (["Total $ 28.0O0"], None),
+        (["Consulta $ 40.000", "Total $ 28.O00"], None),
+        (["Consulta $ 40.000", "Total", "$ 28.O00"], None),
+        (["Subtotal $ 40.000", "Descuento $ 12.000", "Total $ 28.000"], 28000),
+        (["Sub total: 40.000", "Total: 28.000"], 28000),
+        (["Subtotal $ 40.000"], 40000),
+    ],
+)
+def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
+    """Every thousands separator counts, subtotals lose, and an unreadable total stays empty."""
+    norm_lines = [normalize_text(line) for line in lines]
+
+    total, _ = extract_amount(norm_lines, DocType.BOLETA_ELECTRONICA)
 
     assert total == expected
 
