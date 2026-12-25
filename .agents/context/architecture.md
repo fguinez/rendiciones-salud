@@ -24,6 +24,9 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
    `record_submission` / `record_result` are the same transitions used by the REST
    report-back endpoints.
 
+Each request is tied to the digests of the files it was sent with (`submitted_documents`, which
+outlives the rendición); a browser client refuses files whose request is not rejected.
+
 ## State machine
 
 `domain.py`: `Status` and `TRANSITIONS`, enforced by `check_transition`.

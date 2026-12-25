@@ -25,7 +25,7 @@ from rendiciones.automation.browser.colmena import ColmenaBrowserClient
 from rendiciones.automation.browser.login import wait_for_login
 from rendiciones.automation.browser.selectors import ChubbUrls, ColmenaUrls
 from rendiciones.automation.browser.session import BrowserOptions, BrowserSession
-from rendiciones.automation.fake import FakePortalClient, minimal_pdf
+from rendiciones.automation.fake import FakeColmenaClient, FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
 from rendiciones.domain import DocRole, RendicionView, Status, TipoPrestacion
@@ -710,6 +710,73 @@ def test_colmena_own_request_can_be_resubmitted(
     assert len(portals.state.posted("reembolso-web/solicitud")) == 1
 
 
+def _split_boleta(service: RendicionService, rendicion_id: int) -> RendicionView:
+    """Return a sent rendición to borrador and move its boleta to a new, ``lista`` one."""
+    service.set_status(rendicion_id, Status.ERROR, error_message="x")
+    service.set_status(rendicion_id, Status.BORRADOR)
+    boleta = service.repo.get_rendicion(rendicion_id).support_documents[0]
+    split = service.move_document(boleta.id, None)
+    service.edit(
+        split.id,
+        tipo_prestacion=TipoPrestacion.CONSULTA_MEDICA,
+        fecha_atencion=date(2026, 10, 1),
+        monto=24000,
+    )
+    return service.set_status(split.id, Status.LISTA)
+
+
+@pytest.mark.parametrize(
+    ("estado", "allowed", "sent"),
+    [("En revisión", False, False), ("Rechazada", False, True), ("En revisión", True, True)],
+    ids=["live", "rejected", "flag"],
+)
+def test_colmena_boleta_split_from_a_sent_rendicion(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+    estado: str,
+    allowed: bool,
+    sent: bool,
+) -> None:
+    """A boleta moved out of a sent rendición waits until that request is rejected."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": estado}
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    split = _split_boleta(service, lab_rendicion)
+    client = make_colmena(allow_duplicates=frozenset({split.id} if allowed else ()))
+
+    report = Pipeline(service, client, FakePortalClient("chubb")).run_once()
+
+    view = service.repo.get_rendicion(split.id)
+    assert (report.colmena_submitted == [split.id]) is sent
+    assert len(portals.state.posted("reembolso-web/solicitud")) == int(sent)
+    assert ("N° 777" in (view.error_message or "")) is not sent
+
+
+def test_colmena_earlier_own_request_still_blocks_after_a_forced_resend(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+) -> None:
+    """After --allow-duplicate, a rejection of the latest request does not free the first."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": "En revisión"},
+        {"solIdn": 888, "solFecha": "11/10/2026", "solMonto": 24000, "glsEstado": "Rechazada"},
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    _resend_after_error(service, lab_rendicion)
+    record_submission(service, lab_rendicion, Portal.COLMENA, "888")
+    rendicion = _resend_after_error(service, lab_rendicion, monto=30000)
+
+    with pytest.raises(PortalError, match="N° 777"):
+        make_colmena().submit(rendicion)
+
+    assert portals.state.posts == []
+
+
 def test_colmena_rendicion_without_monto_is_not_sent(
     service: RendicionService,
     lab_rendicion: int,
@@ -919,6 +986,36 @@ def test_chubb_own_request_can_be_resubmitted(
 
     assert result.request_id == "4455667788"
     assert len(portals.state.posted("/api/refund")) == 1
+
+
+@pytest.mark.parametrize(
+    ("estado", "sent"), [("En Proceso", False), ("Rechazada", True)], ids=["live", "rejected"]
+)
+def test_chubb_boleta_split_from_a_sent_rendicion(
+    service: RendicionService,
+    approved_rendicion: int,
+    portals: PortalServer,
+    make_chubb: Callable[..., ChubbBrowserClient],
+    tmp_path: Path,
+    estado: str,
+    sent: bool,
+) -> None:
+    """A boleta already claimed at Chubb waits for a rejection, even with a new comprobante."""
+    portals.state.history = [
+        {"fecha": "01/11/2026", "id": "4455", "estado": estado, "monto": "$ 0"}
+    ]
+    record_submission(service, approved_rendicion, Portal.CHUBB, "4455")
+    split = _split_boleta(service, approved_rendicion)
+    record_submission(service, split.id, Portal.COLMENA, "987655")
+    record_result(service, split.id, Portal.COLMENA, Outcome.APPROVED, 16800)
+    bono = tmp_path / "otro-bono.pdf"
+    bono.write_bytes(minimal_pdf("987655"))
+    service.attach_file(split.id, bono, "otro-bono.pdf", DocRole.BONIFICACION_COLMENA)
+
+    report = Pipeline(service, FakeColmenaClient(), make_chubb()).run_once()
+
+    assert (report.chubb_submitted == [split.id]) is sent
+    assert len(portals.state.posted("/api/refund")) == int(sent)
 
 
 def test_chubb_dry_run_does_not_send(
