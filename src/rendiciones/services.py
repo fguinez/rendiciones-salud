@@ -270,12 +270,13 @@ class RendicionService:
         self.repo.unshare_document(doc_id, rendicion_id)
         self._after_removal(rendicion_id, [doc_id])
 
-    def checklist(self, rendicion_id: int, *, chubb: bool = True) -> list[Item]:
+    def checklist(self, rendicion_id: int, *, chubb: bool = True, files: bool = True) -> list[Item]:
         """What a rendición lacks or should be checked before it is sent; only reports."""
         rendicion = self.repo.get_rendicion(rendicion_id)
         if rendicion.status not in EDITABLE_STATUSES:
             return []
-        return checklist(self.repo, rendicion, self.settings.tmp_dir, date.today(), chubb=chubb)
+        tmp_dir, today = self.settings.tmp_dir, date.today()
+        return checklist(self.repo, rendicion, tmp_dir, today, chubb=chubb, files=files)
 
     def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
         """Rendiciones to compare with this one before sending it, as they share an order."""

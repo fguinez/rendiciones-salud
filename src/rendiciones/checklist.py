@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from rendiciones.automation.base import PortalError
 from rendiciones.automation.browser.common import Blocks, blocking_reason, private_tmpdir
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 COLMENA, CHUBB = "colmena", "chubb"
 CLOSING_DAYS = timedelta(days=10)  # when to warn that Chubb's window is about to close
+
+_preparing = Lock()  # a refresh waits for the files being prepared instead of repeating them
 
 _FIELD_NAMES = {
     "tipo_prestacion": "el tipo de prestación",
@@ -86,24 +89,40 @@ class Item:
     text: str
     target: Target
     unless_rejected: bool = False  # only holds until the portal shows a request as rejected
+    from_file: bool = False  # found by opening the files, which takes longer
     damaged: bool = False  # the document's file could not be prepared
 
 
 def checklist(
-    repo: Repository, rendicion: RendicionView, tmp_dir: Path, today: date, *, chubb: bool = True
+    repo: Repository,
+    rendicion: RendicionView,
+    tmp_dir: Path,
+    today: date,
+    *,
+    chubb: bool = True,
+    files: bool = True,
 ) -> list[Item]:
-    """Everything the app can tell before sending; ``chubb`` is whether the workflow uses it."""
+    """Everything the app can tell before sending.
+
+    ``chubb`` is whether the workflow uses it. Without ``files`` the documents are not opened,
+    so it answers at once but says nothing about them.
+    """
     items = [
         Item(Level.FALTA, None, f"Falta {_FIELD_NAMES[name]}.", Target("field", field=name))
         for name in rendicion.missing_fields
     ]
-    items += _colmena(rendicion, tmp_dir)
+    if rendicion.tipo_prestacion is None and not rendicion.support_documents:
+        text = "Faltan los documentos. Colmena exige al menos la boleta o factura."
+        items.append(Item(Level.FALTA, COLMENA, text, DOCUMENTS))
+    work = tmp_dir if files else None
+    items += _colmena(rendicion, work)
     items += _earlier(repo, rendicion, COLMENA)
     if chubb:
-        items += _chubb(rendicion, tmp_dir, today)
+        items += _chubb(rendicion, work, today)
         items += _earlier(repo, rendicion, CHUBB)
     broken = {i.target.document_id for i in items if i.damaged}
-    items += _unreadable([d for d in rendicion.support_documents if d.id not in broken])
+    if files:
+        items += _unreadable([d for d in rendicion.support_documents if d.id not in broken])
     unique: dict[tuple[Level, str, Target], Item] = {}
     for item in items:  # e.g. a file missing on disk stops both portals: say it once
         key = (item.level, item.text, item.target)
@@ -116,7 +135,7 @@ def checklist(
 # --------------------------------------------------------------------------- Colmena
 
 
-def _colmena(rendicion: RendicionView, tmp_dir: Path) -> Iterator[Item]:
+def _colmena(rendicion: RendicionView, tmp_dir: Path | None) -> Iterator[Item]:
     if rendicion.monto == 0:
         yield Item(Level.REVISA, COLMENA, "El monto es $ 0.", Target("field", field="monto"))
     tipo, docs = rendicion.tipo_prestacion, rendicion.support_documents
@@ -125,7 +144,13 @@ def _colmena(rendicion: RendicionView, tmp_dir: Path) -> Iterator[Item]:
     try:
         prestacion = colmena_prestacion(tipo, colmena_hints(docs), rendicion.id)
     except PortalError as exc:
-        yield Item(Level.FALTA, COLMENA, f"{exc}.", Target("field", field="tipo_prestacion"))
+        text = f"{exc}."
+        if tipo != TipoPrestacion.OTRO:
+            text += (
+                " La app no la enviará. Si el tipo está bien, pregunta directamente a Colmena cómo "
+                "pedir el reembolso; si está mal, corrígelo."
+            )
+        yield Item(Level.FALTA, COLMENA, text, Target("field", field="tipo_prestacion"))
         return
     name = prestacion.sub_labels[-1] if prestacion.sub_labels else prestacion.tipo_label
     routing = route_colmena_documents(prestacion, docs)
@@ -137,7 +162,8 @@ def _colmena(rendicion: RendicionView, tmp_dir: Path) -> Iterator[Item]:
             "o, si ya está, corrige su tipo.",
             DOCUMENTS,
         )
-    yield from _files(COLMENA, [d for docs in routing.slots.values() for d in docs], tmp_dir)
+    if tmp_dir:
+        yield from _files(COLMENA, [d for docs in routing.slots.values() for d in docs], tmp_dir)
     if prestacion.note:
         yield _guess(tipo, prestacion, name)
     for doc in routing.slots[ColmenaSlot.DETALLE]:
@@ -174,7 +200,7 @@ def _guess(tipo: TipoPrestacion, prestacion: ColmenaPrestacion, name: str) -> It
 # ----------------------------------------------------------------------------- Chubb
 
 
-def _chubb(rendicion: RendicionView, tmp_dir: Path, today: date) -> Iterator[Item]:
+def _chubb(rendicion: RendicionView, tmp_dir: Path | None, today: date) -> Iterator[Item]:
     docs = rendicion.support_documents
     if rendicion.tipo_prestacion is not None:
         try:
@@ -185,7 +211,11 @@ def _chubb(rendicion: RendicionView, tmp_dir: Path, today: date) -> Iterator[Ite
         try:
             check_chubb_date(rendicion.fecha_atencion, today)
         except PortalError as exc:
-            text = f"{exc}. No se enviará a Chubb: revisa que esté bien leída."
+            text = f"{exc}. "
+            if rendicion.fecha_atencion > today:
+                text += "Corrígela con la de la boleta."
+            else:
+                text += "Corrígela solo si no coincide con la boleta."
             yield Item(Level.FALTA, CHUBB, text, Target("field", field="fecha_atencion"))
         else:
             yield from _closing_window(rendicion.fecha_atencion, today)
@@ -196,7 +226,8 @@ def _chubb(rendicion: RendicionView, tmp_dir: Path, today: date) -> Iterator[Ite
         if any(d.extraction.doc_type == DocType.RECETA for d in docs):
             text += " Una receta sirve en Colmena, pero no en Chubb."
         yield Item(Level.REVISA, CHUBB, text, DOCUMENTS)
-    yield from _files(CHUBB, docs, tmp_dir)
+    if tmp_dir:
+        yield from _files(CHUBB, docs, tmp_dir)
     patients = patient_ruts(docs)
     if docs and len(patients) != 1:
         text = (
@@ -241,11 +272,13 @@ def _files(portal: str, docs: Sequence[DocumentView], tmp_dir: Path) -> Iterator
         level = Level.REVISA if by_hand else Level.FALTA
         text = _file_text(portal, doc)
         damaged = not _too_heavy(portal, doc)
-        yield Item(level, portal, text, Target("document", document_id=doc.id), damaged=damaged)
+        target = Target("document", document_id=doc.id)
+        yield Item(level, portal, text, target, from_file=True, damaged=damaged)
     if together and not found:
         error = _preparation_error(portal, docs, tmp_dir) or "Los archivos no se pudieron preparar"
         biggest = max(docs, key=lambda d: d.size)
-        yield Item(Level.FALTA, portal, f"{error}.", Target("document", document_id=biggest.id))
+        target = Target("document", document_id=biggest.id)
+        yield Item(Level.FALTA, portal, f"{error}.", target, from_file=True)
 
 
 def _modified(path: Path) -> int | None:
@@ -281,7 +314,8 @@ def _preparation_error(portal: str, docs: Sequence[DocumentView], tmp_dir: Path)
     if any(modified is None for *_, modified in files):
         return "Falta un archivo en el disco"
     try:
-        return _prepare(portal, files, tmp_dir)
+        with _preparing:
+            return _prepare(portal, files, tmp_dir)
     except Exception as exc:  # the pipeline also stops the send on any exception
         return type(exc).__name__
 
@@ -309,6 +343,7 @@ def _unreadable(docs: Sequence[DocumentView]) -> Iterator[Item]:
                 f"«{doc.original_name}» no se pudo leer: puede estar dañado o tener clave. "
                 "Ábrelo para comprobarlo.",
                 Target("document", document_id=doc.id),
+                from_file=True,
             )
 
 
@@ -339,9 +374,12 @@ def _earlier(repo: Repository, rendicion: RendicionView, portal: str) -> Iterato
         target = HISTORY if reason == Blocks.OWN_REQUEST else DOCUMENTS
         others = " y ".join(f"#{other}" for other in earlier.to_compare)
         if earlier.request_id and _known_rejected(repo, portal, earlier):
+            own = earlier.rendicion_id == rendicion.id
+            of = "" if own else f" de la rendición #{earlier.rendicion_id}, con la que comparte"
+            of += "" if own else " documentos,"
             text = (
-                f"La solicitud N° {earlier.request_id} figura aquí como rechazada. Solo se "
-                f"enviará de nuevo si {name} todavía la muestra así."
+                f"La solicitud N° {earlier.request_id}{of} figura aquí como rechazada. Esta solo "
+                f"se enviará si {name} todavía la muestra así."
             )
             yield Item(Level.REVISA, portal, text, target, unless_rejected=True)
         elif reason != Blocks.UNCOMPARED:
@@ -378,9 +416,7 @@ def _interrupted(portal: str, rendicion_id: int, request_id: str | None) -> Item
         text += "La próxima pasada buscará esa solicitud en Colmena; si no la encuentra, revisa"
     else:
         text += "Revisa"
-    text += (
-        f" el portal y, si no existe, ejecuta «rendiciones clear-marker {rendicion_id} {portal}»."
-    )
+    text += f" el portal y, si no existe, {_clear_marker(rendicion_id, portal)}."
     return Item(Level.FALTA, portal, text, HISTORY)
 
 
@@ -405,9 +441,14 @@ def _blocking_text(name: str, reason: Blocks, earlier: EarlierRequest) -> str:
     else:
         text = f"Tiene documentos que ya usó {request}. No se enviará{unless}."
     if not earlier.request_id:
-        command = f"rendiciones clear-marker {earlier.rendicion_id} {name.lower()}"
-        text += f" Revisa el portal y, si no existe, ejecuta «{command}»."
+        command = _clear_marker(earlier.rendicion_id, name.lower())
+        text += f" Revisa el portal y, si no existe, {command}."
     return text
+
+
+def _clear_marker(rendicion_id: int, portal: str) -> str:
+    command = f"uv run rendiciones clear-marker {rendicion_id} {portal}"
+    return f"abre la Terminal en la carpeta de la app y ejecuta «{command}»"
 
 
 def _unless(name: str, earlier: EarlierRequest) -> str:

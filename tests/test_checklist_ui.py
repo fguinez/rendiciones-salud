@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -30,6 +31,7 @@ WIDE_TEXT = """() => {
 }"""
 REFRESH = """async () => (await import("/static/js/rendiciones/store.js")).refresh()"""
 NO_AMOUNT = "Falta el monto."
+CHECKLIST = re.compile(r"/checklist(\?files=false)?$")
 NO_DETAIL = re.compile("Falta «Detalle de Prestación»")
 
 
@@ -43,6 +45,8 @@ def _open(session: BrowserSession, app_url: str, rendicion_id: int = 1) -> Page:
     page = session.context.new_page()
     page.goto(f"{app_url}/#rendiciones?r={rendicion_id}")
     expect(page.locator("#panel")).to_be_visible()
+    expect(_box(page)).to_be_visible()
+    expect(_box(page)).not_to_have_attribute("aria-busy", "true")
     return page
 
 
@@ -138,22 +142,52 @@ def test_focus_stays_in_the_panel_when_its_line_is_solved(lone_order: Page, app_
 
 def test_old_all_clear_is_not_kept_while_checking_again(lab: Page, app_url: str) -> None:
     """New data hides "nothing pending" until the server answers for it."""
-    lab.route("**/checklist", lambda route: route.fulfill(json=[]))
+    lab.route(CHECKLIST, lambda route: route.fulfill(json=[]))
     _trust_grouping(app_url)
     lab.evaluate(REFRESH)
     expect(_box(lab)).to_contain_text("No encontramos nada pendiente")
     held: list[Route] = []
-    lab.route("**/checklist", lambda route: held.append(route))
+    lab.route(CHECKLIST, lambda route: held.append(route))
 
     lab.evaluate(REFRESH)
 
     expect(_box(lab)).to_have_text("Revisando qué falta…")
 
 
+def test_other_lines_do_not_wait_for_the_files(lab: Page) -> None:
+    """While the documents are being opened, the rest is already listed."""
+    held: list[Route] = []
+    lab.route("**/checklist", lambda route: held.append(route))
+
+    with lab.expect_request("**/checklist"):
+        lab.reload()
+
+    expect(_box(lab).get_by_role("button", name=NO_DETAIL)).to_be_visible()
+    expect(_box(lab)).to_contain_text("Revisando los archivos…")
+    held[0].continue_()
+    expect(_box(lab)).not_to_contain_text("Revisando los archivos…")
+
+
+def test_what_only_chubb_refuses_is_apart(session: BrowserSession, app_url: str) -> None:
+    """An old but true date does not stop Colmena, so it is not under what stops the send."""
+    _upload(app_url, "boleta_honorarios")
+    httpx.patch(
+        f"{app_url}/api/rendiciones/1",
+        json={"fecha_atencion": str(date.today() - timedelta(days=90))},
+        headers={CSRF_HEADER: CSRF_VALUE},
+    ).raise_for_status()
+
+    box = _box(_open(session, app_url))
+
+    chubb = box.get_by_role("list", name="Impide solo el envío a Chubb")
+    expect(chubb.get_by_role("button")).to_contain_text(["solo si no coincide con la boleta"])
+    expect(box.get_by_role("list", name="Falta resolver")).to_have_count(0)
+
+
 def test_nothing_found_does_not_promise_anything(lab: Page, app_url: str) -> None:
     """Without lines it says what the app cannot know instead of that all is fine."""
     _trust_grouping(app_url)
-    lab.route("**/checklist", lambda route: route.fulfill(json=[]))
+    lab.route(CHECKLIST, lambda route: route.fulfill(json=[]))
 
     lab.reload()
 
@@ -167,7 +201,7 @@ def test_failed_check_falls_back_to_what_the_page_knows(lone_order: Page) -> Non
     def fail(route: Route) -> None:
         route.fulfill(status=500, json={"detail": "sin respuesta"})
 
-    lone_order.route("**/checklist", fail)
+    lone_order.route(CHECKLIST, fail)
     lone_order.reload()
 
     expect(_box(lone_order)).to_contain_text("No se pudo revisar todo lo que falta: sin respuesta")

@@ -467,10 +467,13 @@ def create_app(
         return view(service.repo.get_rendicion(rendicion_id))
 
     @app.get("/api/rendiciones/{rendicion_id}/checklist")
-    def get_checklist(rendicion_id: int) -> list[dict[str, Any]]:
-        """What it lacks (``falta``) or should be checked (``revisa``) before it is sent."""
+    def get_checklist(rendicion_id: int, files: bool = True) -> list[dict[str, Any]]:
+        """What it lacks (``falta``) or should be checked (``revisa``) before it is sent.
+
+        ``files=false`` answers at once, without opening the documents.
+        """
         chubb = workflows.read().includes("chubb")
-        return [asdict(item) for item in service.checklist(rendicion_id, chubb=chubb)]
+        return [asdict(item) for item in service.checklist(rendicion_id, chubb=chubb, files=files)]
 
     @app.patch("/api/rendiciones/{rendicion_id}")
     def patch_rendicion(rendicion_id: int, body: RendicionPatch) -> dict[str, Any]:
