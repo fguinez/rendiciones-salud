@@ -74,8 +74,6 @@ export const docById = (docId) => {
 };
 
 export const supportDocs = (r) => r.documents.filter((d) => d.role === "soporte");
-/** Whether several rendiciones use this document (an orden médica). */
-export const isShared = (d) => (d.used_in || []).length > 1;
 export const isEditable = (r) => EDITABLE.has(r.status);
 
 export function missingFields(r) {

@@ -4,8 +4,9 @@ import { $, docLabel, el, fmtDate, fmtMoney, icon, keepFocus, pct, plural, tipoL
 import { openMenu } from "../feedback.js";
 import { moveDocs } from "./actions.js";
 import { drag, endDocDrag, startDocDrag } from "./dnd.js";
+import { isShared } from "./share.js";
 import { statusBadge } from "./list.js";
-import { isEditable, isShared, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
+import { isEditable, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
 
 const review = { docs: new Set(), selected: new Set(), unsubscribe: null, returnFocus: null };
 

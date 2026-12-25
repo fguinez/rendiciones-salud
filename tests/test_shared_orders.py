@@ -20,10 +20,18 @@ from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakePortalClient
 from rendiciones.config import Settings
 from rendiciones.db import EarlierRequest, NotFoundError, Repository
-from rendiciones.domain import DocRole, DocType, DocumentEdit, DocumentView, RendicionView, Status
+from rendiciones.domain import (
+    DocRole,
+    DocType,
+    DocumentEdit,
+    DocumentView,
+    RendicionView,
+    SharedDocumentError,
+    Status,
+)
 from rendiciones.pipeline import Portal, record_submission
 from rendiciones.recognition.order_check import order_file_problem
-from rendiciones.services import NotEditableError, RendicionService, SharedDocumentError
+from rendiciones.services import NotEditableError, RendicionService
 from rendiciones.storage import UploadError
 
 PORTALS = ["colmena", "chubb"]

@@ -4,9 +4,10 @@ import { $, el, fmtDate, fmtMoney, icon, keepFocus, plural, shared, statusLabel,
 import { toast } from "../feedback.js";
 import { deleteRendiciones, mergeInto, moveDocs, readiness, setStatus } from "./actions.js";
 import { drag } from "./dnd.js";
+import { isShared } from "./share.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
-  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, isShared, providerOf, refresh, setQuery, state, subscribe,
+  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, providerOf, refresh, setQuery, state, subscribe,
   supportDocs, viewByKey, visibleItems,
 } from "./store.js";
 import { chooseFiles } from "./upload.js";

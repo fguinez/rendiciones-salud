@@ -2,7 +2,10 @@
 
 import { api, el, fmtDate, fmtMoney, icon, plural, tipoLabel } from "../core.js";
 import { announce, busy, confirmDialog, toast } from "../feedback.js";
-import { isEditable, isShared, refresh, setQuery, state } from "./store.js";
+import { isEditable, refresh, setQuery, state } from "./store.js";
+
+/** Whether several rendiciones use this document (an orden médica). */
+export const isShared = (d) => (d.used_in || []).length > 1;
 
 const candidates = (d) => state.items
   .filter((o) => isEditable(o) && !o.documents.some((x) => x.id === d.id))

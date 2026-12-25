@@ -108,6 +108,10 @@ class InvalidTransitionError(ValueError):
         self.target = target
 
 
+class SharedDocumentError(ValueError):
+    """Raised when a document cannot be shared, or changed because it is shared."""
+
+
 class IncompleteRendicionError(ValueError):
     """Raised when a rendición without tipo, fecha or monto is marked ``lista``."""
 

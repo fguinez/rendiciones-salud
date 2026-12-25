@@ -18,6 +18,7 @@ from rendiciones.domain import (
     DocumentView,
     IncompleteRendicionError,
     RendicionView,
+    SharedDocumentError,
     Status,
     TipoPrestacion,
     check_transition,
@@ -34,10 +35,6 @@ logger = logging.getLogger(__name__)
 
 class NotEditableError(ValueError):
     """Raised when editing a rendición that already left borrador/lista."""
-
-
-class SharedDocumentError(ValueError):
-    """Raised when a document cannot be shared, or changed because it is shared."""
 
 
 @dataclass
