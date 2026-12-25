@@ -791,6 +791,7 @@ class Repository:
         compare in ``to_compare``, and is left out once they said that the expenses are different.
         """
         with self.connect() as conn:
+            conn.execute("BEGIN")
             rows = conn.execute(
                 "SELECT s.rendicion_id, s.request_id, r.id IS NOT NULL AS alive "
                 "FROM submitted_documents s LEFT JOIN rendiciones r ON r.id = s.rendicion_id "
@@ -857,7 +858,12 @@ class Repository:
         if own is None or digests & theirs - orders:
             return earlier
         others = [s for s in senders if s != rendicion.id]
-        if any(s not in current or sent[s] - held[s] for s in others):
+        if any(
+            s not in current
+            or sent[s] - held[s]
+            or self._deleted_after(conn, portal, s, earlier.request_id)
+            for s in others
+        ):
             return replace(earlier, files_missing=True)
         ours = self._side(conn, portal, own)
         stale = Side.of(rendicion, portal, self._sent(conn, portal, own.id)).state() != ours.state()
@@ -866,6 +872,25 @@ class Repository:
             s for s in others if stale or not self._is_distinct(conn, portal, ours, sides[s])
         )
         return replace(earlier, to_compare=pending) if pending else None
+
+    @staticmethod
+    def _deleted_after(
+        conn: sqlite3.Connection, portal: str, rendicion_id: int, request_id: str
+    ) -> bool:
+        """Whether a document was deleted from it after the request.
+
+        Its digest is unknown if that happened in a version without ``submitted_documents``.
+        """
+        row = conn.execute(
+            "SELECT 1 FROM events e, json_each(e.detail_json, '$.document_ids') j "
+            "WHERE e.rendicion_id = :id AND e.kind = 'documento_quitado' AND e.id > COALESCE(("
+            "SELECT MIN(id) FROM events WHERE rendicion_id = :id AND ("
+            "(kind = :portal || '_enviada' AND json_extract(detail_json, '$.request_id') = :request) OR "
+            "(kind = :portal || '_marcador' AND json_extract(detail_json, '$.state') = 'final_click'))"
+            "), 0) AND j.value NOT IN (SELECT id FROM documents) LIMIT 1",
+            {"id": rendicion_id, "portal": portal, "request": request_id},
+        ).fetchone()
+        return row is not None
 
     def _views(
         self, conn: sqlite3.Connection, rendicion_ids: Sequence[int]
@@ -907,6 +932,7 @@ class Repository:
     def pair(self, portal: str, rendicion_id: int, other_id: int) -> Pair:
         """Both rendiciones as they are now, to compare them."""
         with self.connect() as conn:
+            conn.execute("BEGIN")
             return self._pair(conn, portal, rendicion_id, other_id)
 
     def _pair(

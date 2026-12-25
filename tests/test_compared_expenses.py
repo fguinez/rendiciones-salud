@@ -21,7 +21,8 @@ from rendiciones.automation.base import (
 from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
 from rendiciones.cli import main
-from rendiciones.db import NotFoundError
+from rendiciones.config import Settings
+from rendiciones.db import NotFoundError, Repository
 from rendiciones.domain import (
     DocRole,
     DocType,
@@ -30,6 +31,7 @@ from rendiciones.domain import (
     RendicionView,
     SharedDocumentError,
     Status,
+    TipoPrestacion,
 )
 from rendiciones.pipeline import Pipeline, PipelineReport, Portal, record_submission
 from rendiciones.services import RendicionService
@@ -252,7 +254,9 @@ def test_rejected_request_needs_no_comparison(
 
 
 @pytest.mark.parametrize("side", ["own", "sent"])
-@pytest.mark.parametrize("change", ["folio", "fecha", "monto", "rendicion", "added", "removed"])
+@pytest.mark.parametrize(
+    "change", ["folio", "fecha", "monto", "rendicion", "tipo", "added", "removed"]
+)
 def test_any_change_voids_the_comparison(
     service: RendicionService,
     order: DocumentView,
@@ -273,6 +277,8 @@ def test_any_change_voids_the_comparison(
         service.edit_document(files_of(service, changed)[0], DocumentEdit.build(**{change: value}))
     elif change == "rendicion":
         service.edit(changed, monto=1000)
+    elif change == "tipo":
+        service.edit(changed, tipo_prestacion=TipoPrestacion.CONSULTA_MEDICA)
     elif change == "added":
         service.move_document(extra.id, changed)
     else:
@@ -435,6 +441,52 @@ def test_same_provider_name_is_a_warning(
         service.edit_document(document_id, DocumentEdit.build(provider_rut=rut))
 
     assert "Son del mismo prestador." in service.pair(target, home(order))[1]
+
+
+def test_boleta_deleted_in_an_older_version_cannot_be_compared(
+    service: RendicionService, settings: Settings, order: DocumentView, other: int
+) -> None:
+    """Without the digest of what was sent, the deletion in the history is enough to block."""
+    sender = home(order)
+    record_submission(service, sender, Portal.COLMENA, "COLMENA-00001")
+    with service.repo.connect() as conn:
+        conn.execute("DELETE FROM submitted_documents")
+    service.set_status(sender, Status.ERROR)
+    service.set_status(sender, Status.BORRADOR)
+    service.delete_document(files_of(service, sender)[0])
+    service.repo = Repository(settings.db_path)
+    share(service, order, other)
+
+    confirm(service, "colmena", other, sender)
+
+    with pytest.raises(PortalError, match="ya no están aquí"):
+        check(service, "colmena", other)
+
+
+def test_useless_comparison_is_not_offered(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """If the sent boleta is no longer there, comparing would not free anything."""
+    share(service, order, other)
+    send(service, "colmena", home(order))
+    before = service.comparisons(service.repo.get_rendicion(other))
+    service.move_document(files_of(service, home(order))[0], None)
+
+    after = service.comparisons(service.repo.get_rendicion(other))
+
+    assert [c.rendicion_id for c in before] == [home(order)]
+    assert after == []
+
+
+def test_rendicion_deleted_meanwhile_is_left_out(
+    service: RendicionService, order: DocumentView, other: int
+) -> None:
+    """The list of comparisons survives a rendición deleted after it was read."""
+    share(service, order, other)
+    listed = service.repo.get_rendicion(other)
+    service.delete_rendicion(home(order))
+
+    assert service.comparisons(listed) == []
 
 
 class GuardedColmena(FakeColmenaClient):

@@ -100,7 +100,8 @@ def shared_order_error(portal: str, earlier: EarlierRequest, rendicion_id: int) 
     return PortalError(
         f"Esta rendición comparte una orden médica con {_request_of(earlier)} de la rendición "
         f"{earlier.rendicion_id} en {portal}, y los archivos de ese envío ya no están aquí para "
-        f"compararlos, así que no se envió. Revisa el portal{_clear_marker_hint(portal, earlier)}; "
+        f"compararlos, así que no se envió. Si los moviste, devuélvelos a esa "
+        f"rendición. Revisa el portal{_clear_marker_hint(portal, earlier)}; "
         f"si es otro cobro, {resend_hint(rendicion_id)}."
     )
 
