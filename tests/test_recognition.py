@@ -19,10 +19,12 @@ from rendiciones.recognition.llm import AnthropicClassifier, parse_llm_payload
 from rendiciones.recognition.rules import (
     RuleBasedClassifier,
     extract_amount,
+    extract_date,
     extract_from_text,
     find_dates,
     normalize_text,
     parse_amount,
+    suggest_prestacion,
 )
 from rendiciones.recognition.text import extract_text
 
@@ -184,6 +186,129 @@ def test_rules_provider_name_from_header() -> None:
     result = extract_from_text(text)
 
     assert result.provider_name == "LABORATORIO CLÍNICO DEMO SPA"
+
+
+def test_rules_provider_name_skips_title_and_folio() -> None:
+    """The document title and number above the RUT are not taken as the issuer's name."""
+    text = fixture_text("boleta_honorarios_sii")
+
+    result = extract_from_text(text)
+
+    assert result.provider_name == "TERAPEUTA FICTICIA DE PRUEBA"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("BOLETA ELECTRÓNICA\nTELÉFONO: 221234567", None),
+        ("BOLETA ELECTRÓNICA\nTELÉFONO N° 221234567", None),
+        ("BOLETA ELECTRÓNICA\nAV. EJEMPLO N° 1234", None),
+        ("BOLETA ELECTRÓNICA\nLOS EJEMPLOS Nº 1234, OFICINA 501", None),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nAV. EJEMPLO\nN° 1234", None),
+        ("BOLETA ELECTRÓNICA\nOFICINA N° 501\nRes. Ex. N° 83 de 30/08/2004", None),
+        ("BOLETA ELECTRÓNICA\nPresupuesto N° 777", None),
+        ("BOLETA ELECTRÓNICA\nN° 76.123.456-0", None),
+        ("AV. EJEMPLO N° 1234\nTELÉFONO: 221234567\nBOLETA ELECTRÓNICA\nN° 4501", "4501"),
+        ("AV. EJEMPLO N° 1234 BOLETA ELECTRÓNICA N° 4501 FONO 221234567", "4501"),
+        ("AV. EJEMPLO N° 1234\nN° Boleta: 4501", "4501"),
+        ("BOLETA\nAV. EJEMPLO N° 1234\nFOLIO: 0004501", "4501"),
+        ("BOLETA DE VENTAS Y SERVICIOS NO AFECTA Nº 4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4.501", "4501"),
+        ("BOLETA ELECTRÓNICA N°\n4501", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nN° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0 N° 4501 Fecha: 03/10/2026", "4501"),
+        ("BOLETA ELECTRÓNICA\nResolución Exenta N° 83 de 2004", None),
+        ("BOLETA ELECTRÓNICA - N° 4501\nResolución Exenta N° 83 de 2004", "4501"),
+        ("BOLETA (ELECTRÓNICA) | N° 4501", "4501"),
+        ("BOLETA DE ATENCIÓN MÉDICA N° 4501", "4501"),
+        ("BOLETA DE PRESTACIÓN DE SERVICIOS DE TERCEROS ELECTRÓNICA N° 4501", "4501"),
+        ("BOLETA DE HONORARIOS MÉDICOS ELECTRÓNICA, N° 4501", "4501"),
+        ("R.U.T.: 76.123.456-0\nN° 4501\nDETALLE BOLETA\nATENCIÓN N° 1", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nN° 4501\nFolio atención N° 88", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFOLIO\n1 CONSULTA", "4501"),
+        ("BOLETAELECTRONICAN°4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501-0", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501-03/10/2026", "4501"),
+        ("BOLETA ELECTRÓNICA N° 03/10/2026", None),
+        ("N° 4501 BOLETA ELECTRÓNICA", "4501"),
+        ("BOLETA ELECTRÓNICA\nAV. EJEMPLO\n| N° 4501 |\nS.I.I. - SANTIAGO", "4501"),
+        ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nAnula Boleta N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nReferencia\nBoleta N° 100", "4501"),
+        ("COMPROBANTE DE BONIFICACIÓN\nRef. Boleta N° 4501", "4501"),
+        ("ORDEN MÉDICA N° 88\nSe solicita: Hemograma", "88"),
+    ],
+)
+def test_rules_folio_needs_a_document_context(text: str, expected: str | None) -> None:
+    """Folios come from a document label; street, phone and office numbers are ignored."""
+    result = extract_from_text(text)
+
+    assert result.folio == expected
+
+
+def test_rules_folio_label_padded_with_spaces() -> None:
+    """Column padding around labels neither hides the number nor stalls the regexes."""
+    pad = " " * 5000
+    text = f"N°{pad}X\nRUT 76.123.456-0\nBOLETA ELECTRÓNICA{pad}\nFOLIO{pad}N°{pad}4501"
+
+    result = extract_from_text(text)
+
+    assert result.folio == "4501"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["FECHA EMISIÓN: 05/10/2026", "FECHA ATENCIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN: 05/10/2026 FECHA DE ATENCIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN  FECHA ATENCIÓN", "05/10/2026  01/10/2026"],
+        ["FECHA: 05/10/2026", "FECHA Y HORA DE LA PRESTACIÓN:", "01/10/2026 10:30"],
+        ["FECHA ATENCIÓN:", "FECHA EMISIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN: 01/10/2026", "FECHA ATENCIÓN:", "Res. Ex. N° 83 de 30/08/2004"],
+        ["FECHA EMISIÓN: 01/10/2026", "PRÓXIMA  FECHA DE ATENCIÓN: 20/11/2026"],
+        ["IMPRESO 07/10/2026", "FECHA EMISIÓN  VENCIMIENTO", "01/10/2026  VENCE 05/11/2026"],
+    ],
+    ids=[
+        "two-lines",
+        "one-line",
+        "table",
+        "split-label",
+        "empty-atencion",
+        "atencion-then-resolution",
+        "next-appointment",
+        "due-date-column",
+    ],
+)
+def test_extract_date_prefers_atencion(lines: list[str]) -> None:
+    """The fecha de atención wins over an earlier emission date, which remains the fallback."""
+    norm_lines = [normalize_text(line) for line in lines]
+
+    result = extract_date(norm_lines)
+
+    assert result == date(2026, 10, 1)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("SEGURO ACCIDENTAL", None),
+        ("ZONA OCCIDENTAL", None),
+        ("CORINA EJEMPLO", None),
+        ("Atención dental", TipoPrestacion.DENTAL),
+        ("Tratamientos dentales", TipoPrestacion.DENTAL),
+        ("Orina completa", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("0309022ORINA COMPLETA", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("CLINICADENTAL", TipoPrestacion.DENTAL),
+        ("Fisiokinesiterapia", TipoPrestacion.OTROS_PROFESIONALES),
+        ("0301HEMOGRAMA", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("Neuropsicóloga", TipoPrestacion.OTROS_PROFESIONALES),
+        ("Teleconsulta", TipoPrestacion.CONSULTA_MEDICA),
+    ],
+)
+def test_suggest_prestacion_matches_whole_words(line: str, expected: TipoPrestacion | None) -> None:
+    """Keywords inside unrelated words are ignored; plurals and compounds still count."""
+    result = suggest_prestacion(normalize_text(line), DocType.BOLETA_ELECTRONICA)
+
+    assert result == expected
 
 
 def test_rules_empty_text_is_otro() -> None:
