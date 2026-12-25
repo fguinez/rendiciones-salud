@@ -556,6 +556,8 @@ dialog.share { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 
 .share-option { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 8px 10px; cursor: pointer; }
 .share-option:hover { background: var(--hover); }
 .share-name { flex: 1 1 180px; color: var(--text); }
+.share .field-error { margin: 8px 0 0; }
+.share-confirm input, .share-option input { flex: none; }
 .share-confirm { display: flex; gap: 8px; align-items: flex-start; color: var(--text); cursor: pointer; }
 dialog.batch { width: min(1120px, calc(100vw - 24px)); height: min(820px, calc(100vh - 24px)); }
 dialog.batch[open] { display: flex; flex-direction: column; }
