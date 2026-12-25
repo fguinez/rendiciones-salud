@@ -22,6 +22,7 @@ from test_shared_orders_ui import (
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("order_ocr")]
 
+REFRESH = """async () => (await import("/static/js/rendiciones/store.js")).refresh()"""
 NO_AMOUNT = "Falta el monto."
 NO_DETAIL = re.compile("Falta «Detalle de Prestación»")
 
@@ -41,6 +42,14 @@ def _open(session: BrowserSession, app_url: str, rendicion_id: int = 1) -> Page:
 
 def _box(page: Page) -> Locator:
     return page.get_by_role("group", name="Qué falta antes de enviar")
+
+
+def _trust_grouping(app_url: str) -> None:
+    httpx.put(
+        f"{app_url}/api/rendiciones/1/grouping",
+        json={"confidence": 1, "reason": "prueba"},
+        headers={CSRF_HEADER: CSRF_VALUE},
+    ).raise_for_status()
 
 
 @pytest.fixture
@@ -103,18 +112,41 @@ def test_focus_stays_on_its_line_when_the_data_is_refreshed(lab: Page) -> None:
     line.focus()
 
     with lab.expect_response("**/checklist"):
-        lab.evaluate("""async () => (await import("/static/js/rendiciones/store.js")).refresh()""")
+        lab.evaluate(REFRESH)
 
     expect(line).to_be_focused()
 
 
+def test_focus_stays_in_the_panel_when_its_line_is_solved(lone_order: Page, app_url: str) -> None:
+    """If another tab fixes the focused line, the keyboard does not go back to the start."""
+    _box(lone_order).get_by_role("button", name=NO_AMOUNT).focus()
+    httpx.patch(
+        f"{app_url}/api/rendiciones/1", json={"monto": 28000}, headers={CSRF_HEADER: CSRF_VALUE}
+    ).raise_for_status()
+
+    lone_order.evaluate(REFRESH)
+
+    expect(_box(lone_order).get_by_role("button", name=NO_AMOUNT)).to_have_count(0)
+    expect(lone_order.locator("#panel-title")).to_be_focused()
+
+
+def test_old_all_clear_is_not_kept_while_checking_again(lab: Page, app_url: str) -> None:
+    """New data hides "nothing pending" until the server answers for it."""
+    lab.route("**/checklist", lambda route: route.fulfill(json=[]))
+    _trust_grouping(app_url)
+    lab.evaluate(REFRESH)
+    expect(_box(lab)).to_contain_text("No encontramos nada pendiente")
+    held: list[Route] = []
+    lab.route("**/checklist", lambda route: held.append(route))
+
+    lab.evaluate(REFRESH)
+
+    expect(_box(lab)).to_have_text("Revisando qué falta…")
+
+
 def test_nothing_found_does_not_promise_anything(lab: Page, app_url: str) -> None:
     """Without lines it says what the app cannot know instead of that all is fine."""
-    httpx.put(
-        f"{app_url}/api/rendiciones/1/grouping",
-        json={"confidence": 1, "reason": "prueba"},
-        headers={CSRF_HEADER: CSRF_VALUE},
-    ).raise_for_status()
+    _trust_grouping(app_url)
     lab.route("**/checklist", lambda route: route.fulfill(json=[]))
 
     lab.reload()
