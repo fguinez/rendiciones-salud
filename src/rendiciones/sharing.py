@@ -106,7 +106,8 @@ def send_started(
 
     It is the first final click after the previous request, since any of them may be the one that
     got through, unless a person checked the portal and cleared the marker before another click.
-    A N° registered again closes nothing, and neither does clearing a click that got its N°.
+    A N° registered again, or that already was of another rendición (``enviada_de_otra``), closes
+    nothing, and neither does clearing a click that got its N°.
     Without clicks (registered by hand) it is the registration. In doubt, the earliest one.
     """
     clicks: list[int] = []
@@ -114,7 +115,9 @@ def send_started(
     cleared = done = False
     seen: set[object] = set()
     for at, kind, detail in history:
-        if kind == f"{portal}_enviada":
+        if kind == "enviada_de_otra":
+            seen.add(detail.get("request_id"))
+        elif kind == f"{portal}_enviada":
             if request_id and detail.get("request_id") == request_id:
                 return clicks[0] if clicks else at
             if detail.get("request_id") not in seen:

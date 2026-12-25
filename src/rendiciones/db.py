@@ -926,10 +926,11 @@ class Repository:
         Its digest is unknown if that happened in a version without ``submitted_documents``.
         """
         rows = conn.execute(
-            "SELECT id, kind, detail_json FROM events WHERE rendicion_id = ? AND kind IN "
-            "('documento_quitado', ? || '_enviada', ? || '_marcador', ? || '_marcador_borrado') "
-            "ORDER BY id",
-            (rendicion_id, portal, portal, portal),
+            "SELECT id, kind, detail_json FROM events WHERE rendicion_id = :id AND kind IN "
+            "('documento_quitado', :p || '_enviada', :p || '_marcador', :p || '_marcador_borrado') "
+            "UNION ALL SELECT id, 'enviada_de_otra', detail_json FROM events "
+            "WHERE rendicion_id != :id AND kind = :p || '_enviada' ORDER BY id",
+            {"id": rendicion_id, "p": portal},
         ).fetchall()
         history = [(int(r["id"]), str(r["kind"]), json.loads(r["detail_json"])) for r in rows]
         start = send_started(history, portal, request_id)
