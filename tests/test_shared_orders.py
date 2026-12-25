@@ -263,6 +263,9 @@ def test_order_file_is_read_whole(
         "Consulta 28500.-",
         "Consulta 28. 500",
         "Consulta 28.5OO",
+        "Consulta 28,50 0",
+        "Honor. medico 35500 cta. cte.",
+        "Documento tributario electronico 982 28500",
     ],
 )
 def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
@@ -280,6 +283,7 @@ def test_any_trace_of_a_payment_is_refused(tmp_path: Path, line: str) -> None:
         "Codigo 03 02 075",
         "Codigo 0302075",
         "tratamiento poco efectivo",
+        "0,25 1 al dia",
     ],
 )
 def test_other_numbers_of_an_order_are_not_amounts(tmp_path: Path, line: str) -> None:
