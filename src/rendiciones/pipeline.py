@@ -294,8 +294,10 @@ class Pipeline:
         except Exception as exc:
             if isinstance(exc, SessionExpiredError):
                 self._expired.add(portal.value)
-            report.poll_errors.append(rendicion.id)
-            self._note_poll(rendicion, portal, poll_error_text(exc))
+            # A result may have been reported from outside while the check was running.
+            if self.repo.get_rendicion(rendicion.id).status == rendicion.status:
+                report.poll_errors.append(rendicion.id)
+                self._note_poll(rendicion, portal, poll_error_text(exc))
             logger.warning(
                 "rendicion %d: %s status check failed (%s)",
                 rendicion.id,

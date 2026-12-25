@@ -382,6 +382,24 @@ def test_reported_result_clears_poll_failure(
     assert view.error_message is None
 
 
+def test_result_reported_during_a_failing_check_wins(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that fails after the result arrived leaves no message and no poll error."""
+
+    class ReportedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            record_result(service, lista_rendicion, portal, Outcome.REJECTED)
+            return super().__call__(request_id)
+
+    report = flaky_pipeline(service, portal, ReportedMeanwhile(TimeoutError())).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_rechazada")
+    assert view.error_message is None
+    assert report.poll_errors == []
+
+
 def test_new_submission_starts_without_old_poll_failure(
     service: RendicionService, lista_rendicion: int
 ) -> None:
