@@ -14,15 +14,16 @@ async function load(id) {
   const asked = { id, source: state.items, items: shown.id === id ? shown.items : null, error: null };
   shown = asked;
   const url = `/api/rendiciones/${id}/checklist`;
+  let quick = null;
   try {
     // Opening the documents may take seconds: show the rest first, with what was known of them.
-    const quick = await api("GET", `${url}?files=false`);
+    quick = await api("GET", `${url}?files=false`);
     if (shown !== asked) return; // something changed meanwhile and it was asked again
     asked.items = [...quick, ...(asked.items || []).filter((i) => i.from_file)];
     redraw(id);
     asked.items = await api("GET", url);
   } catch (err) {
-    asked.items = null;
+    asked.items = quick; // what did not need the documents still holds
     asked.error = err.message;
   }
   if (shown !== asked) return;
@@ -57,7 +58,7 @@ function content(r) {
   const attrs = { id: BOX, role: "group", "aria-label": LABEL, "aria-busy": done ? null : "true" };
   if (!error && !(done || items?.length)) return el("div", { ...attrs, class: "callout" }, el("span", {}, "Revisando qué falta…"));
   // The server already covers some of the blockers of the list.
-  const all = [...(items || []), ...blockers(r).filter((b) => error || !b.checked)];
+  const all = [...(items || []), ...blockers(r).filter((b) => !items || !b.checked)];
   const stops = (i) => i.level === "falta" || i.level === "bad";
   const onlyChubb = (i) => stops(i) && i.portal === "chubb";
   if (!all.length && !error) {

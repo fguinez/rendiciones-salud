@@ -208,6 +208,22 @@ def test_failed_check_falls_back_to_what_the_page_knows(lone_order: Page) -> Non
     expect(_box(lone_order)).to_contain_text("Falta monto")
 
 
+def test_failed_file_check_keeps_the_other_lines(lone_order: Page) -> None:
+    """If only the documents could not be opened, what was already found stays, once."""
+
+    def fail(route: Route) -> None:
+        route.fulfill(status=500, json={"detail": "sin respuesta"})
+
+    lone_order.route("**/checklist", fail)
+    lone_order.reload()
+
+    box = _box(lone_order)
+    expect(box).to_contain_text("No se pudo revisar todo lo que falta: sin respuesta")
+    expect(box.get_by_role("button", name=NO_AMOUNT)).to_be_visible()
+    expect(box.get_by_role("button", name=re.compile("Falta «"))).not_to_have_count(0)
+    expect(box).not_to_contain_text("Falta monto")
+
+
 def test_sent_rendicion_shows_no_checklist(lab: Page, app_url: str) -> None:
     """Once it left, there is nothing to prepare."""
     headers = {CSRF_HEADER: CSRF_VALUE}
