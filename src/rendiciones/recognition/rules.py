@@ -135,21 +135,35 @@ RUT_RE = re.compile(r"(?<![\d.])(\d{1,2}\.?\d{3}\.?\d{3}\s?-\s?[\dK])(?![\dA-Z])
 DATE_NUM_RE = re.compile(r"(?<!\d)(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d)")
 DATE_ISO_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 DATE_TEXT_RE = re.compile(r"(\d{1,2})\s+DE\s+([A-Z]+)\s+(?:DE|DEL)\s+(\d{4})")
-AMOUNT_RE = re.compile(r"\$\s*:?\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?")
-BARE_AMOUNT_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+)(?![\d.,]|\s?-)")
+# Thousands are split by dots, commas or (after "$") spaces, never a mix of them.
+_GROUPED = r"\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+"
+# The number goes on, maybe with a letter that OCR read in place of a digit.
+_CUT_SHORT = r"\d|[.,]\d|[.,]?[ODQILSBZ][\dODQILSBZ]*(?![A-Z])"
+AMOUNT_RE = re.compile(
+    rf"\$\s*:?\s*({_GROUPED}|\d{{1,3}}(?: \d{{3}})+|\d{{4,}}"
+    r"|\d{1,3}(?![.,]\d| (?=[A-Z]*\d|OOO)[\dOILSB]{3}\b))"
+    rf"(?:[.,]\d{{1,2}}(?!\d))?(?!{_CUT_SHORT})"
+)
+BARE_AMOUNT_RE = re.compile(rf"(?<![\d.,])({_GROUPED})(?![\d.,]|\s?-|{_CUT_SHORT})")
+MONEY_START_RE = re.compile(r"\$\s*:?\s*[\dO]")
+UNREADABLE_BARE_RE = re.compile(
+    r"(?<![\w.,-])\d[\dOILSB]{0,2}(?:[., ][\dOILSB]{3})+(?![\w.,-]|\s-)"
+)
 # "N°", "Nº" (NFKD turns it into "NO"), "Nro.", "Número".
 _NUMBER_MARK = r"(?:N\s?[°O]|NRO|NUMERO)\s*\.?"
 # A document number: thousands dots allowed; never the start of a RUT, a date or an amount.
 _FOLIO_NUMBER = (
-    r"(\d{1,3}(?:\.\d{3})+|\d{1,12})(?!\d|[.,]\d)"
+    r"(\d{1,3}(?:\.\d{3})+|\d{1,12})"
+    # An OCR letter or gap inside the number would cut it: 45O1, 45.O1, 45 01.
+    r"(?![\dA-Z]|[.,][\dA-Z]|[ -][A-Z]\d| (?=[A-Z]?\d)[\dOIL]{2,3}(?![\w/.-]))"
     r"(?!(?<=\d{3}[\d.]\d{3})\s?-\s?[\dK]\b)"
     r"(?!(?<!\d{3})[/-]\d{1,2}[/-]|-\d{2}-\d{2}\b)"
     rf"(?!\s+DE\s+(?:{'|'.join(MONTHS)}))"
 )
 # Health words only extend a title on its own line: below it they start another field.
 _TITLE_WORDS = (
-    r"(?:[\s()]*(?:DE|Y|O|NO|VENTAS?|SERVICIOS?|HONORARIOS?|PRESTACION|ELECTRONICAS?|"
-    r"AFECTAS?|EXENTAS?|TERCEROS|PROFESIONALES|BOLETA|FACTURA)"
+    r"(?:[\s()]*(?:DE|Y|O|NO|VENTAS?|SERVICIOS?|HONORARIOS?|PRESTACION|ELECTRONIC[AO]S?|"
+    r"AFECT[AO]S?|EXENT[AO]S?|AL?|IVA|TERCEROS|PROFESIONALES|BOLETA|FACTURA)"
     r"|[ ()]*(?:MEDIC[AO]S?|ATENCION|CLINICAS?))*[\s():|,./•-]*"
 )
 # A number tied to the document's own label: "FOLIO 1", "BOLETA ELECTRONICA N° 1", "N° BOLETA 1".
@@ -187,16 +201,21 @@ PATIENT_HINT = re.compile(
 PROVIDER_LABEL_RE = re.compile(
     r"^\s*(?:RAZON SOCIAL|EMISOR|PRESTADOR|PROFESIONAL|INSTITUCION)\s*:\s*(.+)"
 )
-_FECHA = r"(?<![A-Z])(?<!PROXIMA )(?<!PROX\. )(?<!NUEVA )(?<!SIGUIENTE )FECHA(?![A-Z])"
+_FECHA = r"(?<![A-Z])(?<!PROXIMA )(?<!PROX\. )(?<!PROX )(?<!NUEVA )(?<!SIGUIENTE )FECHA(?![A-Z])"
 ATENCION_DATE_LABEL = re.compile(rf"{_FECHA}\s+(?:(?:Y|/|HORA|DEL?|LA)\s+)*(?:ATENCION|PRESTACION)")
-DATE_LABELS = re.compile(
-    rf"{ATENCION_DATE_LABEL.pattern}|{_FECHA}\s+(?:DE\s+)?EMISION|{_FECHA}\s*:"
+ATENCION_QUALIFIER = re.compile(r"\s*(?:(?:MEDICA|PROFESIONAL|CLINICA|DEL? PACIENTE)\b)?[\s:.|-]*")
+DATE_LABELS = re.compile(rf"{_FECHA}\s+(?:DE\s+)?EMISION|{_FECHA}\s*:")
+ANY_DATE_RE = re.compile("|".join(r.pattern for r in (DATE_NUM_RE, DATE_ISO_RE, DATE_TEXT_RE)))
+TIME_OR_FILLER_RE = re.compile(
+    r"\d{1,2}:\d{2}(?::\d{2})?|(?<![A-Z])(?:HRS?|AM|PM)(?![A-Z])|[\s|:.-]"
 )
 FECHA_CELL_RE = re.compile(rf"(?={_FECHA})")
 UNRELATED_DATE_RE = re.compile(
     r"^(?:(?!\d{1,4}[/.-]\d|\d+ DE ).)*?"
-    r"(?<![A-Z])(?:RES(?![A-Z])|RESOL|RESERV|IMPRES|NACI|VENC|VALID|PROX)"
+    r"(?<![A-Z])(?:RES(?![A-Z])|RESOL|RESERV|IMPRES|NACI|NAC(?![A-Z])|VENC|"
+    r"VALID|PROX|PAGAR|HASTA|CONTROL|CITA|AGEND)"
 )
+SUBTOTAL_RE = re.compile(r"SUB[\s-]?TOTAL(?:ES)?")
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 HONORARIOS_TOTAL_LABEL = re.compile(r"TOTAL\s+(?:DE\s+)?HONORARIOS?")
 NET_LABELS = re.compile(r"RETEN|IMPTO|IMPUESTO|\bLIQUIDO\b")
@@ -240,8 +259,8 @@ def classify_doc_type(norm: str) -> tuple[DocType, float]:
 
 
 def parse_amount(raw: str) -> int | None:
-    """Parse ``$ 45.000`` style CLP amounts into an integer."""
-    digits = raw.replace(".", "")
+    """Parse ``45.000``, ``45,000`` or ``45 000`` CLP amounts into an integer."""
+    digits = re.sub(r"[.,\s]", "", raw)
     return int(digits) if digits.isdigit() else None
 
 
@@ -275,18 +294,45 @@ def find_dates(line: str) -> list[date]:
     return found
 
 
+def _atencion_dates(lines: list[str]) -> list[date]:
+    """Dates right after a plain "fecha de atención" label, or alone on the row below it."""
+    found: list[date] = []
+    for i, line in enumerate(lines):
+        match = ATENCION_DATE_LABEL.search(line)
+        if not match:
+            continue
+        before = FECHA_CELL_RE.split(line[: match.start()])[-1]
+        if re.search(r"[A-Z]\W*$", before) and not DATE_LABELS.fullmatch(before.strip()):
+            continue
+        rest = line[match.end() :]
+        qualifier = ATENCION_QUALIFIER.match(rest)
+        rest = rest[qualifier.end() :] if qualifier else rest
+        own = ANY_DATE_RE.match(rest)
+        if own:
+            found.extend(find_dates(own.group())[:1])
+        elif (not rest or FECHA_CELL_RE.match(rest)) and i + 1 < len(lines):
+            below = find_dates(lines[i + 1])
+            only_dates = not TIME_OR_FILLER_RE.sub("", ANY_DATE_RE.sub("", lines[i + 1]))
+            cells = FECHA_CELL_RE.split(line)[1:]
+            empty = [n for n, cell in enumerate(cells) if not find_dates(cell)]
+            position = len(FECHA_CELL_RE.split(line[: match.end()])) - 2
+            if only_dates and len(below) == len(empty):
+                found.append(below[empty.index(position)])
+    return found
+
+
 def _dates_for_label(lines: list[str], index: int, label: re.Pattern[str]) -> list[date]:
     """Dates that belong to ``label`` on a line, pairing table headers with the row below."""
     line = lines[index]
     cells = FECHA_CELL_RE.split(line)[1:] or [line]
     position = next((i for i, cell in enumerate(cells) if label.match(cell)), None)
     if position is None:
-        return find_dates(line) if label.search(line) else []
+        return []
     own = find_dates(cells[position])
     if own:
         return own
-    if len(cells) == 1 and (before := find_dates(line)):
-        return before
+    if len(cells) == 1 and not UNRELATED_DATE_RE.search(line) and find_dates(line):
+        return find_dates(line)
     following = lines[index + 1] if index + 1 < len(lines) else ""
     if FECHA_CELL_RE.search(following) or UNRELATED_DATE_RE.search(following):
         return []
@@ -298,16 +344,22 @@ def _dates_for_label(lines: list[str], index: int, label: re.Pattern[str]) -> li
 
 
 def extract_date(lines: list[str]) -> date | None:
-    """Prefer the fecha de atención, then other labelled dates, else the first date."""
+    """Prefer the fecha de atención, then other labelled dates, else the first date.
+
+    An atención after the emission date is a future appointment, not the claimed one. Due dates,
+    births and the like are never used: an empty fecha is better than a wrong one.
+    """
     lines = [" ".join(line.split()) for line in lines]
-    for label in (ATENCION_DATE_LABEL, DATE_LABELS):
-        for i in range(len(lines)):
-            dates = _dates_for_label(lines, i, label)
-            if dates:
-                return dates[0]
+    labelled = (_dates_for_label(lines, i, DATE_LABELS) for i in range(len(lines)))
+    emission = next((dates[0] for dates in labelled if dates), None)
+    for atencion in _atencion_dates(lines):
+        if emission is None or atencion <= emission:
+            return atencion
+    if emission:
+        return emission
     for line in lines:
         dates = find_dates(line)
-        if dates:
+        if dates and not UNRELATED_DATE_RE.search(line):
             return dates[0]
     return None
 
@@ -319,27 +371,38 @@ def _line_amounts(line: str, labelled: bool) -> list[int]:
     return [a for a in (parse_amount(m) for m in raw) if a]
 
 
+def _has_unreadable_amount(line: str) -> bool:
+    """True when a line shows an amount that OCR broke, as in ``$ 28.O00``."""
+    if len(MONEY_START_RE.findall(line)) > len(AMOUNT_RE.findall(line)):
+        return True
+    return not _line_amounts(line, labelled=True) and bool(UNREADABLE_BARE_RE.search(line))
+
+
 def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int | None]:
     """Return ``(total, monto_bonificado)`` in CLP.
 
     A boleta de honorarios is claimed for its gross "Total Honorarios": retention and net
     (líquido) amounts are ignored. A label whose amount sits on the next line is supported.
+    A subtotal counts only when there is no total, and an unreadable total gives None.
     """
     is_boleta = doc_type == DocType.BOLETA_HONORARIOS
     honorarios: list[int] = []
     totals: list[int] = []
     bonif: list[int] = []
     every: list[int] = []
+    unreadable = unreadable_honorarios = False
     for i, line in enumerate(lines):
         net = NET_LABELS.search(line) if is_boleta else None
         if net:
             line = line[: net.start()]
         is_honorarios = is_boleta and bool(HONORARIOS_TOTAL_LABEL.search(line))
         is_bonif = bool(BONIF_LABELS.search(line))
+        is_subtotal = bool(SUBTOTAL_RE.search(line)) and "TOTAL" not in SUBTOTAL_RE.sub("", line)
         is_total = bool(TOTAL_LABELS.search(line)) or (not is_boleta and "LIQUIDO" in line)
         labelled = is_honorarios or is_bonif or is_total
         amounts = _line_amounts(line, labelled)
-        if not amounts and labelled and not net and not (is_bonif and is_total):
+        broken = _has_unreadable_amount(line)
+        if not amounts and not broken and labelled and not net and not (is_bonif and is_total):
             following = lines[i + 1] if i + 1 < len(lines) else ""
             if not (
                 NET_LABELS.search(following)
@@ -347,6 +410,10 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
                 or BONIF_LABELS.search(following)
             ):
                 amounts = _line_amounts(following, labelled=True)
+                broken = _has_unreadable_amount(following)
+        if broken and labelled and not is_bonif and not is_subtotal:
+            unreadable = True
+            unreadable_honorarios = unreadable_honorarios or is_honorarios
         if not amounts:
             continue
         every.extend(amounts)
@@ -354,8 +421,10 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
             bonif.append(amounts[-1])
         elif is_honorarios:
             honorarios.append(amounts[-1])
-        elif labelled:
+        elif labelled and not is_subtotal:
             totals.append(amounts[-1])
+    if unreadable_honorarios or (unreadable and not honorarios):
+        return None, max(bonif, default=None)
     if honorarios:
         total: int | None = max(honorarios)
     else:
