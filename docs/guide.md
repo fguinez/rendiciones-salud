@@ -130,6 +130,10 @@ Seguridad ante dobles envíos:
   en `error` con ese N°: regístralo por la API para seguir con ella, o usa
   `run-pipeline --clients playwright --allow-duplicate ID` para enviarla otra vez (tras
   devolverla a su estado anterior).
+- Eso vale también si la app la tiene como rechazada pero el portal ya no muestra esa
+  solicitud: el resultado guardado pudo registrarse por la API, así que no basta para
+  reenviar. Confirma el rechazo en el portal y usa `--allow-duplicate ID`; la interfaz no
+  ofrece esta salida.
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
   documentos pierde alguno, vuelve a `borrador`.
 - Justo antes del clic final se guarda un marcador en la base. Si el proceso se corta, la
