@@ -10,8 +10,9 @@ import {
   deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
+import { shareMenuItems, usesLine } from "./share.js";
 import { statusBadge } from "./list.js";
-import { blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
+import { blockers, isEditable, isShared, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
 
 const panel = { shownId: null, expanded: new Set(), drafts: new Map(), errors: new Map() };
 const NARROW = window.matchMedia("(max-width: 899px)");
@@ -232,12 +233,14 @@ function preview(d) {
 
 function docForm(r, d) {
   const key = `d:${d.id}`;
-  const editable = isEditable(r) && d.role === "soporte";
+  const shared = isShared(d);
+  const editable = isEditable(r) && d.role === "soporte" && !shared;
   const errors = panel.errors.get(key) || {};
   if (!editable) {
-    return el("dl", { class: "facts" }, DOC_FIELDS.flatMap(([name, label]) => [
+    const facts = el("dl", { class: "facts" }, DOC_FIELDS.flatMap(([name, label]) => [
       el("dt", {}, label), el("dd", {}, name === "doc_type" ? docLabel(d.doc_type) : name === "monto" ? fmtMoney(d.monto)
         : name === "fecha" ? fmtDate(d.fecha) : RUT_FIELDS.has(name) ? fmtRut(d[name]) || "—" : d[name] || "—")]));
+    return shared ? [facts, el("p", { class: "muted small-print" }, "Para corregirla, moverla o eliminarla, déjala antes en una sola rendición.")] : facts;
   }
   const original = Object.fromEntries(DOC_FIELDS.map(([name]) => [name, valueOf(RUT_FIELDS.has(name) ? fmtRut(d[name]) : d[name])]));
   const input = (name) => {
@@ -318,7 +321,8 @@ function moveTargets(r, d) {
 
 function docItem(r, d) {
   const open = panel.expanded.has(d.id);
-  const movable = isEditable(r) && d.role === "soporte";
+  const shared = isShared(d);
+  const movable = isEditable(r) && d.role === "soporte" && !shared;
   const edited = (d.edited_fields || []).length > 0;
   const doubtful = (d.confidence ?? 1) < LOW_DOC && !edited && d.role === "soporte";
   const bodyId = `doc-body-${d.id}`;
@@ -344,12 +348,15 @@ function docItem(r, d) {
       "data-focus-key": `more-${d.id}`,
       onclick: (e) => openMenu(e.currentTarget, [
         { label: "Abrir en otra pestaña", icon: "external", run: () => window.open(`/api/documents/${d.id}/file`, "_blank", "noopener") },
-        { label: "Eliminar documento", icon: "trash", danger: true, disabled: !movable, reason: "Solo en borradores o listas",
+        ...shareMenuItems(r, d, () => preview(d)),
+        { label: "Eliminar documento", icon: "trash", danger: true, disabled: !movable,
+          reason: shared ? "Se usa en otras rendiciones: quítala de ellas primero" : "Solo en borradores o listas",
           run: () => deleteDocument(d) },
       ], { label: "Acciones del documento" }),
     }, icon("more")));
   const li = el("li", { class: `doc-item${open ? " open" : ""}${doubtful ? " doubtful" : ""}`, draggable: movable ? "true" : null },
     el("div", { class: "doc-row" }, movable ? el("span", { class: "grip", "aria-hidden": "true", title: "Arrastra a otra rendición de la lista" }, icon("grip")) : null, toggle, tools),
+    usesLine(r, d),
     open ? el("div", { class: "doc-body", id: bodyId }, preview(d), docForm(r, d)) : null);
   if (movable) {
     li.addEventListener("dragstart", (e) => {

@@ -1,0 +1,271 @@
+"""Web UI: using one orden médica in several rendiciones."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Literal
+
+import httpx
+import pytest
+import uvicorn
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Locator, Page, expect
+
+from conftest import fixture_text, render_pdf
+from rendiciones.accounts import STATE_FILE, AccountService, LoginLog
+from rendiciones.api import create_app
+from rendiciones.automation.browser.session import BrowserOptions, BrowserSession
+from rendiciones.config import CSRF_HEADER, CSRF_VALUE, Settings
+from rendiciones.credentials import MemoryStore
+from rendiciones.locking import AutomationLock
+from rendiciones.recognition.rules import RuleBasedClassifier
+from rendiciones.runner import bank_factory, clients_factory
+
+pytestmark = pytest.mark.browser
+
+MIN_CONTRAST = 4.5
+
+CONTRAST = """(node) => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const chain = [];
+  for (let n = node; n; n = n.parentElement) chain.unshift(getComputedStyle(n).backgroundColor);
+  const paint = (colors) => {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 1, 1);
+    for (const color of colors) { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); }
+    const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [low, high] = [paint(chain), paint([...chain, getComputedStyle(node).color])]
+    .sort((a, b) => a - b);
+  return (high + 0.05) / (low + 0.05);
+}"""
+
+
+BOLETA = fixture_text("boleta_laboratorio")
+OTHER_BOLETA = (
+    BOLETA.replace("000981", "000982")
+    .replace("76.123.456-0", "22.333.444-K")
+    .replace("03/10/2026", "20/12/2026")
+)
+
+
+@pytest.fixture
+def session(tmp_path: Path) -> Iterator[BrowserSession]:
+    """Headless bundled Chromium restricted to 127.0.0.1, with a throwaway profile."""
+    options = BrowserOptions(
+        profile_dir=tmp_path / "profile",
+        headless=True,
+        channel=None,
+        allowed_hosts=frozenset({"127.0.0.1"}),
+        default_timeout_ms=10_000,
+    )
+    browser = BrowserSession(options)
+    try:
+        _ = browser.context
+    except PlaywrightError as exc:  # pragma: no cover - depends on the machine
+        reason = f"Chromium de Playwright no disponible: {type(exc).__name__}"
+        if os.environ.get("CI"):
+            pytest.fail(reason)
+        pytest.skip(reason)
+    yield browser
+    browser.close()
+
+
+@pytest.fixture
+def app_url(settings: Settings) -> Iterator[str]:
+    """The app with fake portals, bank and keychain on a random local port."""
+
+    def no_login(*_: object) -> tuple[bool, str]:
+        raise AssertionError("UI tests must not log in")
+
+    app = create_app(
+        settings,
+        RuleBasedClassifier(),
+        accounts=AccountService(
+            MemoryStore(),
+            LoginLog(settings.data_dir / STATE_FILE),
+            no_login,
+            AutomationLock.for_data_dir(settings.data_dir),
+        ),
+        portal_clients=clients_factory("fake"),
+        bank=bank_factory("fake", settings),
+    )
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.started
+    port = server.servers[0].sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def page(session: BrowserSession, app_url: str) -> Page:
+    """Panel of #1, a boleta with its order; #2 is another boleta."""
+    uploads = (
+        {"boleta.pdf": BOLETA, "orden.pdf": fixture_text("orden_medica")},
+        {"otra.pdf": OTHER_BOLETA},
+    )
+    for texts in uploads:
+        files = [("files", (n, render_pdf(t), "application/pdf")) for n, t in texts.items()]
+        httpx.post(
+            f"{app_url}/api/uploads", files=files, headers={CSRF_HEADER: CSRF_VALUE}
+        ).raise_for_status()
+    page = session.context.new_page()
+    page.goto(f"{app_url}/#rendiciones?r=1")
+    expect(page.locator("#panel")).to_be_visible()
+    return page
+
+
+def _open_dialog(page: Page, name: str = "orden.pdf") -> Locator:
+    page.get_by_role("button", name=f"Más acciones para {name}").click()
+    page.get_by_role("menuitem", name="Usar también en…").click()
+    dialog = page.get_by_role("dialog", name="Usar esta orden en otras rendiciones")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def _share(page: Page) -> None:
+    dialog = _open_dialog(page)
+    dialog.get_by_role("checkbox", name="#2").check()
+    dialog.get_by_role("checkbox", name="Revisé el archivo completo").check()
+    dialog.get_by_role("button", name="Usar en las elegidas").click()
+    expect(dialog).to_be_hidden()
+
+
+def test_order_is_shared_with_the_keyboard(page: Page) -> None:
+    """The whole path works without a mouse, and focus returns to where it started."""
+    more = page.get_by_role("button", name="Más acciones para orden.pdf")
+    more.focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("menuitem", name="Usar también en…").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Usar esta orden en otras rendiciones")
+    dialog.get_by_role("checkbox", name="#2").focus()
+    page.keyboard.press("Space")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Space")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+
+    expect(dialog).to_be_hidden()
+    expect(more).to_be_focused()
+    expect(page.get_by_text("Orden compartida con 1 rendición")).to_be_visible()
+
+
+def test_sharing_needs_a_choice_and_a_confirmation(page: Page) -> None:
+    """Nothing is sent until a rendición is chosen and the file is confirmed as an order."""
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url) if r.method == "POST" else None)
+    dialog = _open_dialog(page)
+    save = dialog.get_by_role("button", name="Usar en las elegidas")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_have_text("Elige al menos una rendición")
+    dialog.get_by_role("checkbox", name="#2").check()
+
+    save.click()
+
+    expect(dialog.get_by_role("alert")).to_have_text("Confirma que revisaste el archivo")
+    expect(dialog.get_by_role("checkbox", name="Revisé el archivo completo")).to_be_focused()
+    assert requests == []
+
+
+def test_escape_leaves_everything_as_it_was(page: Page) -> None:
+    """Esc closes only the dialog and gives the focus back."""
+    dialog = _open_dialog(page)
+
+    page.keyboard.press("Escape")
+
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#panel")).to_be_visible()
+    expect(page.get_by_role("button", name="Más acciones para orden.pdf")).to_be_focused()
+
+
+def test_boleta_cannot_be_shared_from_the_menu(page: Page) -> None:
+    """The entry is there for a boleta, disabled and with the reason."""
+    page.get_by_role("button", name="Más acciones para boleta.pdf").click()
+
+    item = page.get_by_role("menuitem", name="Usar también en…")
+
+    expect(item).to_have_attribute("aria-disabled", "true")
+    expect(item).to_have_attribute("title", "Solo para órdenes médicas")
+
+
+def test_refusal_of_the_server_is_explained_in_the_dialog(page: Page, app_url: str) -> None:
+    """A boleta relabelled as an order is refused, and the dialog says why."""
+    documents = httpx.get(f"{app_url}/api/rendiciones/1").json()["documents"]
+    boleta = next(d for d in documents if d["original_name"] == "boleta.pdf")
+    body = {"doc_type": "orden_medica", "monto": None, "folio": None}
+    httpx.patch(
+        f"{app_url}/api/documents/{boleta['id']}", json=body, headers={CSRF_HEADER: CSRF_VALUE}
+    ).raise_for_status()
+    page.reload()
+    dialog = _open_dialog(page, "boleta.pdf")
+    dialog.get_by_role("checkbox", name="#2").check()
+    dialog.get_by_role("checkbox", name="Revisé el archivo completo").check()
+
+    dialog.get_by_role("button", name="Usar en las elegidas").click()
+
+    expect(dialog.get_by_role("alert")).to_contain_text("menciona montos o un pago")
+    expect(dialog).to_be_visible()
+
+
+def test_shared_order_links_to_the_other_rendicion(page: Page) -> None:
+    """The line under the order opens the other rendición, which points back."""
+    _share(page)
+
+    page.get_by_role("button", name="Abrir la rendición #2").click()
+
+    expect(page.locator("#panel")).to_contain_text("Rendición #2")
+    expect(page.get_by_role("button", name="Abrir la rendición #1")).to_be_visible()
+
+
+def test_shared_order_is_taken_out_of_one_rendicion(page: Page) -> None:
+    """It cannot be moved or deleted while shared, only taken out of this rendición."""
+    _share(page)
+    expect(page.get_by_role("button", name="Mover orden.pdf a…")).to_have_count(0)
+    page.get_by_role("button", name="Más acciones para orden.pdf").click()
+    expect(page.get_by_role("menuitem", name="Eliminar documento")).to_have_attribute(
+        "aria-disabled", "true"
+    )
+
+    page.get_by_role("menuitem", name="Quitar de esta rendición").click()
+
+    expect(page.locator("#panel .doc-item")).to_have_count(1)
+    page.click('li.row[data-id="2"] .row-main')
+    expect(page.locator("#panel")).to_contain_text("orden.pdf")
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_sharing_is_readable_and_fits_a_phone(page: Page, scheme: Literal["light", "dark"]) -> None:
+    """Texts keep a 4.5:1 contrast and nothing overflows at 375 px, in both themes."""
+    page.emulate_media(color_scheme=scheme)
+    page.set_viewport_size({"width": 375, "height": 740})
+    dialog = _open_dialog(page)
+    dialog.get_by_role("button", name="Usar en las elegidas").click()
+    texts = [".dialog-title", "#share-help", ".share-name", ".share-option .muted"]
+    texts += [".share-confirm span", "#share-error"]
+    ratios = {css: dialog.locator(css).first.evaluate(CONTRAST) for css in texts}
+    assert dialog.evaluate("(d) => d.scrollWidth <= d.clientWidth")
+    page.keyboard.press("Escape")
+
+    _share(page)
+
+    for css in (".doc-uses span", ".doc-uses button"):
+        ratios[css] = page.locator(css).first.evaluate(CONTRAST)
+    assert {css: r for css, r in ratios.items() if r < MIN_CONTRAST} == {}
+    assert page.locator("#panel").evaluate("(p) => p.scrollWidth <= p.clientWidth")
