@@ -121,6 +121,7 @@ def test_shared_order_is_a_document_of_every_rendicion(
 
     assert shared.used_in == (home(order), other, third)
     assert all(order.id in files_of(service, rid) for rid in shared.used_in)
+    assert files_of(service, other)[-1] == order.id
     listed = {r.id: [d.id for d in r.documents] for r in service.repo.list_rendiciones()}
     assert listed == {rid: files_of(service, rid) for rid in shared.used_in}
 

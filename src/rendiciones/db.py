@@ -162,6 +162,9 @@ _DOCUMENT_COLUMNS = """documents.*, (SELECT json_group_array(rendicion_id) FROM 
 _USES = """(SELECT id AS document_id, rendicion_id FROM documents WHERE rendicion_id IS NOT NULL
     UNION SELECT document_id, rendicion_id FROM shared_documents)"""
 
+# A rendición lists its own documents before the shared orders.
+_DOCUMENT_ORDER = "documents.id IN (SELECT document_id FROM shared_documents), documents.id"
+
 _REQUEST_COLUMNS = {"colmena": "colmena_request_id", "chubb": "chubb_request_id"}
 _EDITABLE_FIELDS = ("tipo_prestacion", "fecha_atencion", "monto")
 _RESULT_FIELDS = frozenset(
@@ -473,7 +476,8 @@ class Repository:
                 raise NotFoundError(f"rendición {rendicion_id}")
             docs = conn.execute(
                 f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id IN "  # noqa: S608
-                f"(SELECT document_id FROM {_USES} WHERE rendicion_id = ?) ORDER BY id",
+                f"(SELECT document_id FROM {_USES} WHERE rendicion_id = ?) "
+                f"ORDER BY {_DOCUMENT_ORDER}",
                 (rendicion_id,),
             ).fetchall()
             payments = conn.execute(
@@ -494,7 +498,7 @@ class Repository:
                 ).fetchall()
             docs = conn.execute(
                 f"SELECT {_DOCUMENT_COLUMNS}, uses.rendicion_id AS user_id FROM documents "  # noqa: S608
-                f"JOIN {_USES} uses ON uses.document_id = documents.id ORDER BY documents.id"
+                f"JOIN {_USES} uses ON uses.document_id = documents.id ORDER BY {_DOCUMENT_ORDER}"
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
         by_rid: dict[int, list[DocumentView]] = {}
