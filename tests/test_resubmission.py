@@ -557,3 +557,38 @@ def test_rebuild_ties_a_boleta_to_the_number_that_corrected_a_wrong_one(
 
     found = upgraded.earlier_requests("colmena", upgraded.get_rendicion(moved))
     assert EarlierRequest(target, "COLMENA-00002") in found
+
+
+@pytest.mark.parametrize("rebuilt", [False, True])
+def test_number_that_another_interrupted_send_took_is_accepted_on_its_owner(
+    service: RendicionService, lista_rendicion: int, rebuilt: bool
+) -> None:
+    """A N° recovered after the click by a rendición sent earlier can be registered on its owner."""
+    owner = ready(service, split(service, lista_rendicion))
+    ready(service, lista_rendicion)
+    interrupt(service, lista_rendicion)
+    interrupt(service, owner)
+    service.repo.set_marker(lista_rendicion, "colmena", "done", "COLMENA-00001")
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    if rebuilt:
+        rebuild(service)
+
+    record_submission(service, owner, Portal.COLMENA, "COLMENA-00001")
+
+    back_to_borrador(service, owner)
+    with pytest.raises(PortalError, match="COLMENA-00001"):
+        check(service, "colmena", split(service, owner), PortalState.PENDING)
+
+
+@pytest.mark.parametrize(("reuse", "rebuilt"), [(split, False), (split, True), (merge, False)])
+def test_earlier_number_of_another_rendicion_does_not_settle_an_interrupted_send(
+    service: RendicionService, rejected: int, reuse: Reuse, rebuilt: bool
+) -> None:
+    """The rejected N° of the rendición a boleta came from is refused, even if it was deleted."""
+    target = ready(service, reuse(service, rejected))
+    interrupt(service, target)
+    if rebuilt:
+        rebuild(service)
+
+    with pytest.raises(EarlierNumberError, match=f"clear-marker {target} colmena"):
+        record_submission(service, target, Portal.COLMENA, "COLMENA-00001")
