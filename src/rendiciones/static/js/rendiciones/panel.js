@@ -10,9 +10,9 @@ import {
   deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
-import { shareMenuItems, usesLine } from "./share.js";
+import { isShared, shareMenuItems, usesLine } from "./share.js";
 import { statusBadge } from "./list.js";
-import { blockers, isEditable, isShared, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
+import { blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
 
 const panel = { shownId: null, expanded: new Set(), drafts: new Map(), errors: new Map() };
 const NARROW = window.matchMedia("(max-width: 899px)");

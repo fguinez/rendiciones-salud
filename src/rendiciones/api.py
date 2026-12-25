@@ -37,6 +37,7 @@ from rendiciones.domain import (
     IncompleteRendicionError,
     InvalidTransitionError,
     RendicionView,
+    SharedDocumentError,
     Status,
     TipoPrestacion,
 )
@@ -52,7 +53,7 @@ from rendiciones.runner import (
     clients_factory,
 )
 from rendiciones.rut import normalize as normalize_rut
-from rendiciones.services import NotEditableError, RendicionService, SharedDocumentError
+from rendiciones.services import NotEditableError, RendicionService
 from rendiciones.storage import UploadError
 from rendiciones.workflow import (
     ACCOUNTS,
@@ -98,18 +99,18 @@ class MoveRequest(BaseModel):
     rendicion_id: int | None = None
 
 
-class ShareOrderPayload(BaseModel):
-    """More rendiciones for an orden médica, and the digest of the file the user confirmed."""
-
-    rendicion_ids: list[int] = Field(min_length=1, max_length=100)
-    confirmed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class RestoreGroupingPayload(BaseModel):
     """Grouping confidence and reason to put back on a rendición."""
 
     confidence: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=200)
+
+
+class ShareOrderPayload(BaseModel):
+    """More rendiciones for an orden médica, and the digest of the file the user confirmed."""
+
+    rendicion_ids: list[int] = Field(min_length=1, max_length=100)
+    confirmed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class BulkMovePayload(BaseModel):
