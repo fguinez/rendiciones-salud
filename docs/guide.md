@@ -128,7 +128,8 @@ Seguridad ante dobles envíos:
   pasó por `error` y volvió a `lista`), solo se reenvía cuando el portal la muestra
   rechazada, sin importar el monto. Si sigue en curso, está aprobada o aún no aparece, queda
   en `error` con ese N°: regístralo por la API para seguir con ella, o usa
-  `--allow-duplicate ID` para enviarla otra vez.
+  `run-pipeline --clients playwright --allow-duplicate ID` para enviarla otra vez (tras
+  devolverla a su estado anterior).
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
   documentos pierde alguno, vuelve a `borrador`.
 - Justo antes del clic final se guarda un marcador en la base. Si el proceso se corta, la
