@@ -12,7 +12,7 @@ import {
 import { endDocDrag, startDocDrag } from "./dnd.js";
 import { statusBadge } from "./list.js";
 import {
-  AMOUNT_WARNING, blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe,
+  amountWarning, blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe,
 } from "./store.js";
 
 const panel = { shownId: null, expanded: new Set(), drafts: new Map(), errors: new Map() };
@@ -116,8 +116,10 @@ function head(r) {
 function amountBox(r) {
   if (!r.monto_por_confirmar) return null;
   return el("div", { class: "callout warn amount", role: "group", "aria-labelledby": "amount-title" },
-    el("p", { class: "callout-title", id: "amount-title" }, icon("alert", "warn"), AMOUNT_WARNING),
-    el("p", {}, "Puede ser la misma boleta repetida, o boletas que van en rendiciones separadas. Si no corresponde, corrige el monto o mueve una boleta."),
+    el("p", { class: "callout-title", id: "amount-title" }, icon("alert", "warn"), amountWarning(r)),
+    el("p", {}, r.monto_no_coincide
+      ? "Las boletas cambiaron después de que lo escribiste. Si no corresponde, corrígelo o recalcúlalo desde los documentos."
+      : "Puede ser la misma boleta repetida, o boletas que van en rendiciones separadas. Si no corresponde, corrige el monto o mueve una boleta."),
     actionButton(`Confirmar ${fmtMoney(r.monto)}`, "check", () => confirmAmount(r)));
 }
 

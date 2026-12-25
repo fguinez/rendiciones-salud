@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
@@ -423,8 +423,9 @@ class Repository:
         *,
         lock: bool,
         event_kind: str = "editada",
+        detail: dict[str, Any] | None = None,
     ) -> None:
-        """Update tipo_prestacion / fecha_atencion / monto."""
+        """Update tipo_prestacion / fecha_atencion / monto; ``detail`` is added to the event."""
         unknown = set(values) - set(_EDITABLE_FIELDS)
         if unknown:
             raise ValueError(f"campos no editables: {sorted(unknown)}")
@@ -440,7 +441,8 @@ class Repository:
                 (*params, 1 if lock else 0, utcnow().isoformat(), rendicion_id),
             )
             if lock:
-                self._event(conn, rendicion_id, event_kind, None, None, {"fields": sorted(values)})
+                event = {"fields": sorted(values), **(detail or {})}
+                self._event(conn, rendicion_id, event_kind, None, None, event)
 
     def unlock_fields(self, rendicion_id: int) -> None:
         """Let tipo_prestacion / fecha_atencion / monto follow the documents again."""
@@ -469,17 +471,25 @@ class Repository:
         kind: str = "estado",
         detail: dict[str, Any] | None = None,
         updates: dict[str, Any] | None = None,
+        guard: Callable[[RendicionView], None] | None = None,
     ) -> RendicionView:
-        """Validate and apply a status change, plus optional result fields, atomically."""
+        """Validate and apply a status change, plus optional result fields, atomically.
+
+        ``guard`` may raise to refuse it; nobody else can write between the guard and the change.
+        """
         updates = dict(updates or {})
         unknown = set(updates) - _RESULT_FIELDS
         if unknown:
             raise ValueError(f"campos desconocidos: {sorted(unknown)}")
         with self.connect() as conn:
+            if guard:
+                conn.execute("BEGIN IMMEDIATE")
             row = self._require(conn, rendicion_id)
             current = Status(row["status"])
             previous = Status(row["status_before_error"]) if row["status_before_error"] else None
             check_transition(current, target, previous)
+            if guard:
+                guard(self.get_rendicion(rendicion_id))
             if target == Status.ERROR:
                 updates["status_before_error"] = current.value
             elif current == Status.ERROR:
@@ -754,10 +764,14 @@ class Repository:
     def _amount_reviews(
         conn: sqlite3.Connection, rendicion_id: int | None = None
     ) -> dict[int, AmountReview]:
-        """Replay the events that settle a monto: typed, confirmed or recomputed."""
+        """Replay the events that settle a monto: typed, confirmed or recomputed.
+
+        Older edits did not record their boletas: they count until the documents change.
+        """
         rows = conn.execute(
             "SELECT rendicion_id, kind, detail_json FROM events "
-            "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados') "
+            "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados', "
+            "'documento_movido', 'documento_quitado', 'documento_adjuntado') "
             "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
             (rendicion_id, rendicion_id),
         ).fetchall()
@@ -773,8 +787,16 @@ class Repository:
                 )
             elif row["kind"] == "valores_desbloqueados":
                 reviews[rid] = replace(review, typed=False)
-            elif "monto" in detail.get("fields", ()):
-                reviews[rid] = replace(review, typed=True)
+            elif row["kind"] != "editada":
+                if review.document_ids is None:
+                    reviews[rid] = replace(review, document_ids=frozenset())
+            elif "monto" in detail["fields"]:
+                ids = detail.get("document_ids")
+                reviews[rid] = AmountReview(
+                    typed=True,
+                    confirmed_monto=detail.get("monto"),
+                    document_ids=None if ids is None else frozenset(ids),
+                )
         return reviews
 
     @staticmethod

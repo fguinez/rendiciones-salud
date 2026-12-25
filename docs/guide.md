@@ -323,4 +323,5 @@ Los tests de navegador (`-m browser`) corren contra páginas locales que imitan 
   boleta le falta el folio, o dos copias del mismo folio tienen fechas o montos distintos, el grupo
   queda con confianza baja: revisa el monto antes de marcarlo como listo. Si el monto
   puede sumar más de una boleta, la app lo avisa y pide confirmarlo antes de marcarla como lista;
-  el aviso se va al confirmar, corregir el monto o separar los documentos.
+  el aviso se va al confirmar, corregir el monto o separar los documentos, y vuelve si las boletas
+  cambian.

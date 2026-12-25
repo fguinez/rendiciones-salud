@@ -2,7 +2,7 @@
 
 import { api, el, fmtMoney, plural } from "../core.js";
 import { announce, confirmDialog, toast } from "../feedback.js";
-import { AMOUNT_WARNING, missingFields, refresh, refreshOne, state, supportDocs } from "./store.js";
+import { amountWarning, missingFields, refresh, refreshOne, state, supportDocs } from "./store.js";
 
 const failed = (err) => toast("No se pudo completar: " + err.message, "error");
 
@@ -117,7 +117,7 @@ async function confirmAmounts(ids) {
   const ok = await confirmDialog({
     title: one ? `¿Es correcto el monto de #${doubtful[0].id}?` : `¿Son correctos los montos de ${doubtful.length} rendiciones?`,
     body: [
-      el("p", { class: "dialog-lead" }, one ? `${AMOUNT_WARNING}.` : "Estos montos pueden sumar más de una boleta."),
+      el("p", { class: "dialog-lead" }, one ? `${amountWarning(doubtful[0])}.` : "Estos montos pueden sumar más de una boleta o no coincidir con ellas."),
       el("p", {}, "Revisa que no sea la misma boleta repetida ni boletas que van en rendiciones separadas."),
       el("ul", { class: "dialog-list amounts" }, doubtful.map(amountDetail)),
     ],

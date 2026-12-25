@@ -26,9 +26,11 @@ from rendiciones.domain import Status
 from rendiciones.locking import AutomationLock
 from rendiciones.recognition.rules import RuleBasedClassifier
 from rendiciones.runner import bank_factory, clients_factory
+from rendiciones.services import RendicionService
 
 pytestmark = pytest.mark.browser
 
+MISMATCH = "El monto escrito no coincide con las boletas"
 WARNING = "El monto puede sumar más de una boleta"
 MIN_CONTRAST = 4.5
 
@@ -259,6 +261,17 @@ def test_sending_names_the_unconfirmed_amounts(page: Page, settings: Settings) -
     page.get_by_role("button", name="Enviar y consultar estados").click()
 
     expect(page.locator("#confirm-dialog")).to_contain_text("puede sumar más de una boleta: #1.")
+
+
+def test_typed_amount_that_no_longer_matches_says_so(page: Page, settings: Settings) -> None:
+    """Deleting a boleta after typing the monto shows a warning of its own."""
+    service = RendicionService(settings, RuleBasedClassifier())
+    service.edit(1, monto=56000)
+    service.delete_document(service.repo.get_rendicion(1).documents[1].id)
+
+    page.reload()
+
+    expect(page.locator('li.row[data-id="1"] .issue')).to_have_text(MISMATCH)
 
 
 def test_warning_survives_lista(page: Page, settings: Settings) -> None:

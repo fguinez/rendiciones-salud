@@ -5,7 +5,7 @@ import { openMenu } from "../feedback.js";
 import { moveDocs } from "./actions.js";
 import { drag, endDocDrag, startDocDrag } from "./dnd.js";
 import { statusBadge } from "./list.js";
-import { AMOUNT_WARNING, isEditable, lowGrouping, setQuery, state, subscribe } from "./store.js";
+import { amountWarning, isEditable, lowGrouping, setQuery, state, subscribe } from "./store.js";
 
 const review = { docs: new Set(), selected: new Set(), unsubscribe: null, returnFocus: null };
 
@@ -114,7 +114,7 @@ function groupCard(r, all) {
   const docs = r.documents;
   const extended = docs.some((d) => !review.docs.has(d.id));
   const low = toReview(r);
-  const lead = r.monto_por_confirmar ? `${AMOUNT_WARNING}. ` : "Revisa este grupo. ";
+  const lead = r.monto_por_confirmar ? `${amountWarning(r)}. ` : "Revisa este grupo. ";
   const others = all.filter((g) => g.id !== r.id && isEditable(g));
   const mergeBtn = isEditable(r) && others.length ? el("button", {
     class: "button ghost small", type: "button", "data-focus-key": `merge-${r.id}`,
