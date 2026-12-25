@@ -133,8 +133,11 @@ WITH numbers AS (
         json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS recorded
     FROM events WHERE kind IN ('colmena_enviada', 'chubb_enviada') GROUP BY 1, 2, 3
     UNION ALL
-    SELECT rendicion_id, portal, COALESCE(request_id, ''), (SELECT MAX(id) + 1 FROM events)
-    FROM submission_markers
+    SELECT m.rendicion_id, m.portal, COALESCE(m.request_id, ''), COALESCE((
+        SELECT MAX(id) FROM events WHERE rendicion_id = m.rendicion_id AND m.request_id IS NOT NULL
+            AND kind = m.portal || '_marcador' AND json_extract(detail_json, '$.state') = 'done'
+    ), (SELECT MAX(id) + 1 FROM events))
+    FROM submission_markers m
 ), markers AS (
     SELECT id, rendicion_id, replace(kind, '_marcador', '') AS portal,
         json_extract(detail_json, '$.state') AS state
@@ -175,7 +178,7 @@ WHERE (r.request_id != '' OR r.event_id < r.recorded) AND NOT EXISTS (
         AND (s.rendicion_id = r.rendicion_id
             OR (s.request_id != '' AND s.rendicion_id NOT IN (SELECT id FROM rendiciones)))
 )
-ORDER BY r.event_id
+ORDER BY IIF(r.request_id = '', r.event_id, r.recorded)
 """
 
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.
@@ -811,10 +814,14 @@ class Repository:
 
         Without any linked yet it takes the current ones; otherwise they may never have been sent.
         """
-        conn.execute(
-            "UPDATE OR REPLACE submitted_documents SET request_id = ? "
-            "WHERE rendicion_id = ? AND portal = ? AND request_id = ''",
-            (request_id, rendicion_id, portal),
+        sent = conn.execute(
+            "DELETE FROM submitted_documents "
+            "WHERE rendicion_id = ? AND portal = ? AND request_id = '' RETURNING sha256",
+            (rendicion_id, portal),
+        ).fetchall()
+        conn.executemany(
+            "INSERT OR IGNORE INTO submitted_documents VALUES (?, ?, ?, ?)",
+            [(rendicion_id, portal, request_id, row["sha256"]) for row in sent],
         )
         conn.execute(
             "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
@@ -829,7 +836,8 @@ class Repository:
     ) -> None:
         """Refuse to settle an interrupted send with a N° linked before it: it is not its N°.
 
-        Rows keep the rowid they got at the final click, so rowids tell which request came first.
+        Rows are inserted at the final click and again when their N° is linked, so rowids tell
+        which happened first.
         """
         row = conn.execute(
             "SELECT 1 FROM submitted_documents p JOIN submitted_documents s "
@@ -849,8 +857,8 @@ class Repository:
         Not if several were interrupted, as it is the N° of only one. A marker means the client
         has just sent a new request, which confirms nothing about it.
         """
-        conn.execute(
-            "UPDATE OR REPLACE submitted_documents SET request_id = ? "
+        sent = conn.execute(
+            "DELETE FROM submitted_documents "
             "WHERE portal = ? AND request_id = '' "
             "AND rendicion_id = (SELECT MIN(s.rendicion_id) FROM submitted_documents s "
             "JOIN documents d ON d.sha256 = s.sha256 "
@@ -860,11 +868,12 @@ class Repository:
             "AND NOT EXISTS (SELECT 1 FROM submission_markers "
             "WHERE rendicion_id = ? AND portal = ?) "
             "AND NOT EXISTS (SELECT 1 FROM submitted_documents "
-            "WHERE portal = ? AND request_id = ?)",
-            (
-                *(request_id, portal, rendicion_id, portal),
-                *(rendicion_id, portal, portal, request_id),
-            ),
+            "WHERE portal = ? AND request_id = ?) RETURNING rendicion_id, sha256",
+            (portal, rendicion_id, portal, rendicion_id, portal, portal, request_id),
+        ).fetchall()
+        conn.executemany(
+            "INSERT INTO submitted_documents VALUES (?, ?, ?, ?)",
+            [(row["rendicion_id"], portal, request_id, row["sha256"]) for row in sent],
         )
 
     @staticmethod
