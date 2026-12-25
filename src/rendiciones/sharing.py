@@ -149,8 +149,12 @@ def pair_warnings(pair: Pair, pages: Mapping[int, int], texts: Mapping[int, str]
     ]
     if montos[0] & montos[1]:
         found.append("Coincide un monto.")
-    ruts = [{d.extraction.provider_rut for d in side.own} - {None} for side in pair.sides]
-    if ruts[0] & ruts[1]:
+    providers = [
+        {d.extraction.provider_rut for d in side.own}
+        | {(d.extraction.provider_name or "").strip().casefold() for d in side.own}
+        for side in pair.sides
+    ]
+    if providers[0] & providers[1] - {None, ""}:
         found.append("Son del mismo prestador.")
     for side in pair.sides:
         if not side.own:

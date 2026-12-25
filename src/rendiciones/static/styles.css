@@ -568,6 +568,9 @@ dialog.compare { width: min(1120px, calc(100vw - 24px)); max-height: calc(100dvh
 .compare-total { font-weight: 600; font-variant-numeric: tabular-nums; }
 .compare-doc { border-top: 1px solid var(--border); padding: 10px 0; }
 .compare-doc h4 { margin: 0; font-size: 0.9rem; color: var(--text); }
+.compare .doc-preview { margin-top: 10px; }
+.compare .doc-preview iframe { height: 340px; }
+.compare .doc-preview img { max-height: 340px; }
 .compare-done { display: flex; gap: 6px; align-items: center; margin: 14px 0 0; font-size: 0.92rem; }
 .compare-box { display: grid; gap: 8px; }
 .compare-box p { margin: 0; }

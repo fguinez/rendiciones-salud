@@ -31,7 +31,7 @@ from rendiciones.domain import (
     SharedDocumentError,
     Status,
 )
-from rendiciones.pipeline import Pipeline, Portal, record_submission
+from rendiciones.pipeline import Pipeline, PipelineReport, Portal, record_submission
 from rendiciones.services import RendicionService
 from test_shared_orders import (
     BOLETA_TEXT,
@@ -424,6 +424,19 @@ def test_warnings_point_at_what_looks_the_same(
     assert "mismo prestador" in warnings
 
 
+def test_same_provider_name_is_a_warning(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """The name counts even when the RUT was read differently."""
+    target = home(upload(OTHER_BOLETA))
+    share(service, order, target)
+    for rendicion_id, rut in ((home(order), "76.123.456-0"), (target, "77.654.321-7")):
+        document_id = files_of(service, rendicion_id)[0]
+        service.edit_document(document_id, DocumentEdit.build(provider_rut=rut))
+
+    assert "Son del mismo prestador." in service.pair(target, home(order))[1]
+
+
 class GuardedColmena(FakeColmenaClient):
     """A fake Colmena that runs the guard of the browser client."""
 
@@ -463,8 +476,7 @@ def test_console_names_the_ones_to_compare(
     settings: object, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``run-pipeline`` says which rendiciones wait for a comparison and where to do it."""
-    report = mocker.Mock(uncompared=[2, 5], bank_errors=[], sessions_expired=[], unconfirmed=[])
-    report.as_dict.return_value = {}
+    report = PipelineReport(uncompared=[2, 5])
     mocker.patch("rendiciones.pipeline.Pipeline.run_once", return_value=report)
 
     main(["run-pipeline", "--clients", "fake"])
