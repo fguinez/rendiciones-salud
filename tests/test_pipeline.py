@@ -324,7 +324,7 @@ def test_one_poll_failure_does_not_stop_the_others(
 ) -> None:
     """Every sent rendición is polled even when an earlier check fails."""
     second = service.repo.create_rendicion(confidence=1.0, reason="test")
-    service.set_status(second, Status.LISTA)
+    service.repo.transition(second, Status.LISTA)
 
     def decide(request_id: str) -> StatusResult:
         if request_id == "COLMENA-00001":
@@ -356,7 +356,7 @@ def test_session_expired_while_polling_keeps_sent_with_login_hint(
 ) -> None:
     """An expired session stops the portal's polls, keeps them sent and says how to log in."""
     second = service.repo.create_rendicion(confidence=1.0, reason="test")
-    service.set_status(second, Status.LISTA)
+    service.repo.transition(second, Status.LISTA)
     checks = FlakyChecks(SessionExpiredError(portal.value))
 
     report = flaky_pipeline(service, portal, checks).run_once()
