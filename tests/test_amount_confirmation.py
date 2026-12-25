@@ -144,6 +144,27 @@ def test_splitting_the_boletas_clears_the_doubt(service: RendicionService, doubt
     assert not needs(service, other.id)
 
 
+def test_editing_the_tipo_does_not_freeze_the_sum(service: RendicionService, doubtful: int) -> None:
+    """After editing only the tipo, taking a boleta out still lowers the monto."""
+    service.edit(doubtful, tipo_prestacion=TipoPrestacion.OTRO)
+    docs = service.repo.get_rendicion(doubtful).documents
+
+    service.move_document(docs[1].id, None)
+
+    rendicion = service.repo.get_rendicion(doubtful)
+    assert (rendicion.monto, rendicion.tipo_prestacion) == (28000, TipoPrestacion.OTRO)
+
+
+def test_typed_amount_survives_a_split(service: RendicionService, doubtful: int) -> None:
+    """A monto the user typed is never recomputed on its own."""
+    service.edit(doubtful, monto=40000)
+    docs = service.repo.get_rendicion(doubtful).documents
+
+    service.move_document(docs[1].id, None)
+
+    assert service.repo.get_rendicion(doubtful).monto == 40000
+
+
 def test_another_boleta_voids_the_confirmation(
     service: RendicionService, add_boletas: AddBoletas, doubtful: int
 ) -> None:

@@ -143,6 +143,19 @@ def page(session: BrowserSession, app_url: str) -> Page:
     return page
 
 
+def _merge_into_lone_lista(page: Page) -> None:
+    page.evaluate(
+        """async () => {
+          const { mergeInto, setStatus } = await import("/static/js/rendiciones/actions.js");
+          const { setQuery } = await import("/static/js/rendiciones/store.js");
+          setQuery({ view: "todas" });
+          await setStatus([2], "lista", { message: "lista" });
+          document.querySelector("#toasts").replaceChildren();
+          await mergeInto(2, [1]);
+        }"""
+    )
+
+
 def _open_panel(page: Page) -> None:
     page.click('li.row[data-id="1"] .row-main')
     expect(page.locator("#panel")).to_be_visible()
@@ -206,6 +219,7 @@ def test_panel_button_confirms_without_marking(page: Page) -> None:
 
     expect(page.locator("#panel .callout.amount")).to_have_count(0)
     expect(page.get_by_role("button", name="Marcar lista para enviar")).to_be_focused()
+    expect(page.locator("#panel .callout.ok")).to_contain_text("Tiene todo lo necesario")
 
 
 def test_bulk_marking_asks_once_for_the_doubtful_ones(page: Page) -> None:
@@ -223,6 +237,28 @@ def test_bulk_marking_asks_once_for_the_doubtful_ones(page: Page) -> None:
 
     page.click('[data-focus-key="view-listas"]')
     expect(page.locator("li.row .c-status", has_text="Lista")).to_have_count(2)
+
+
+def test_undoing_a_merge_gives_back_lista(page: Page) -> None:
+    """A lista rendición that a merge sent to borrador is lista again after Deshacer."""
+    _merge_into_lone_lista(page)
+    lone = page.locator('li.row[data-id="2"]')
+    expect(lone.locator(".c-status")).to_contain_text("Borrador")
+
+    page.get_by_role("button", name="Deshacer").last.click()
+
+    expect(lone.locator(".c-status")).to_contain_text("Lista")
+
+
+def test_sending_names_the_unconfirmed_amounts(page: Page, settings: Settings) -> None:
+    """The dialog before sending lists the rendiciones whose monto nobody confirmed."""
+    Repository(settings.db_path).transition(1, Status.LISTA, kind="estado", detail={})
+    page.reload()
+    expect(page.locator('li.row[data-id="1"] .c-status')).to_contain_text("Lista")
+
+    page.get_by_role("button", name="Enviar y consultar estados").click()
+
+    expect(page.locator("#confirm-dialog")).to_contain_text("puede sumar más de una boleta: #1.")
 
 
 def test_warning_survives_lista(page: Page, settings: Settings) -> None:

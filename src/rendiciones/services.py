@@ -86,15 +86,23 @@ def _payment_ids(rendicion: RendicionView) -> frozenset[int]:
     return frozenset(d.id for d in rendicion.support_documents if d.extraction.doc_type.is_payment)
 
 
+def amount_confirmed(rendicion: RendicionView) -> bool:
+    """Whether the user confirmed this very monto for these very boletas."""
+    review = rendicion.amount_review
+    return (review.confirmed_monto, review.document_ids) == (
+        rendicion.monto,
+        _payment_ids(rendicion),
+    )
+
+
 def amount_needs_confirmation(rendicion: RendicionView) -> bool:
     """Whether an unsent rendición's monto may add up several boletas and nobody checked it."""
     status = rendicion.status
     if status == Status.ERROR and rendicion.status_before_error is not None:
         status = rendicion.status_before_error
-    review = rendicion.amount_review
-    if status not in EDITABLE_STATUSES or review.typed:
+    if status not in EDITABLE_STATUSES or rendicion.amount_review.typed:
         return False
-    if (review.confirmed_monto, review.document_ids) == (rendicion.monto, _payment_ids(rendicion)):
+    if amount_confirmed(rendicion):
         return False
     return may_sum_boletas([to_item(d) for d in rendicion.support_documents], rendicion.monto)
 
@@ -201,11 +209,17 @@ class RendicionService:
         return result
 
     def refresh_summary(self, rendicion_id: int) -> None:
-        """Recompute fecha/monto/tipo from documents unless the user edited them."""
+        """Recompute fecha/monto/tipo from documents unless the user edited them.
+
+        Editing only tipo or fecha does not freeze the monto, or it would keep adding up
+        boletas that are no longer there.
+        """
         rendicion = self.repo.get_rendicion(rendicion_id)
-        if rendicion.fields_locked:
-            return
         summary = summarize([to_item(d) for d in rendicion.support_documents])
+        if rendicion.fields_locked:
+            if not rendicion.amount_review.typed:
+                self.repo.update_fields(rendicion_id, {"monto": summary.monto}, lock=False)
+            return
         self.repo.update_fields(
             rendicion_id,
             {

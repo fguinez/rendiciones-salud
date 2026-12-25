@@ -146,11 +146,13 @@ function submitSummary() {
   const counts = queueCounts();
   const pending = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
   const total = pending.reduce((acc, r) => acc + (r.monto || 0), 0);
+  const doubtful = pending.filter((r) => r.monto_por_confirmar).map((r) => `#${r.id}`);
   const lines = shared.workflow.stages.flat()
     .map((key) => el("li", {}, el("strong", {}, accountLabel(key)), `: ${counts[key]?.por_enviar || 0} por enviar`));
   return el("div", {},
     el("p", { class: "dialog-lead" },
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
+    doubtful.length ? el("p", {}, `Sin confirmar, el monto puede sumar más de una boleta: ${doubtful.join(", ")}.`) : null,
     el("ul", { class: "dialog-list" }, lines),
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));
 }
