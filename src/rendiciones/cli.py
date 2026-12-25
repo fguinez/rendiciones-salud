@@ -295,7 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         action="append",
         metavar="ID",
-        help="Enviar a Colmena aunque exista una solicitud con el mismo monto (repetible)",
+        help="Enviar aunque el portal ya tenga una solicitud de la rendición o, en Colmena, una "
+        "con el mismo monto (repetible)",
     )
     run.set_defaults(func=cmd_run_pipeline)
 

@@ -13,6 +13,7 @@ from typing import Protocol
 
 from playwright.sync_api import Page
 
+from rendiciones.automation.base import PortalError
 from rendiciones.config import FILE_MODE, ensure_private_dir
 from rendiciones.db import SubmissionMarker
 
@@ -32,6 +33,16 @@ class SubmissionLedger(Protocol):
     ) -> None: ...
 
     def known_request_ids(self, portal: str) -> set[str]: ...
+
+
+def unrejected_request_error(portal: str, request_id: str, rendicion_id: int) -> PortalError:
+    """Refusal to resend a rendición whose own request the portal does not show as rejected."""
+    return PortalError(
+        f"Esta rendición ya tiene la solicitud N° {request_id} en {portal} y el portal no la "
+        "muestra como rechazada, así que no se envió de nuevo. Para seguir con esa solicitud, "
+        "devuelve la rendición a su estado anterior y registra ese N° por la API; si de verdad "
+        f"quieres enviarla otra vez, reintenta con `run-pipeline --allow-duplicate {rendicion_id}`."
+    )
 
 
 class Clock(Protocol):
