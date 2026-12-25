@@ -23,7 +23,7 @@ from rendiciones.automation.browser.common import refuse_if_already_sent
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
 from rendiciones.cli import main
 from rendiciones.config import Settings
-from rendiciones.db import NotFoundError, Repository, _send_started
+from rendiciones.db import NotFoundError, Repository
 from rendiciones.domain import (
     DocRole,
     DocType,
@@ -43,6 +43,7 @@ from rendiciones.pipeline import (
     record_submission,
 )
 from rendiciones.services import RendicionService
+from rendiciones.sharing import send_started
 from test_shared_orders import (
     BOLETA_TEXT,
     OTHER_BOLETA,
@@ -595,7 +596,7 @@ def test_files_of_a_request_count_from_its_first_click(
     """An interrupted click may be the one that got through, so in doubt the earliest counts."""
     numbered = [(at, kind, detail) for at, (kind, detail) in enumerate(history, start=1)]
 
-    assert _send_started(numbered, "colmena", request_id) == start
+    assert send_started(numbered, "colmena", request_id) == start
 
 
 def test_missing_file_cannot_be_compared_until_it_is_uploaded_again(

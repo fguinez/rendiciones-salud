@@ -544,7 +544,7 @@ dialog.confirm { width: 440px; padding: 20px; }
 .dialog-body p { margin: 0 0 8px; }
 .dialog-lead { font-weight: 600; color: var(--text); }
 .dialog-list { margin: 0 0 8px; padding-left: 18px; }
-.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 dialog.share { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; overflow: auto; }
 .share fieldset { border: 0; margin: 12px 0; padding: 0; min-width: 0; }
@@ -571,6 +571,7 @@ dialog.compare { width: min(1120px, calc(100vw - 24px)); max-height: calc(100dvh
 .compare .doc-preview { margin-top: 10px; }
 .compare .doc-preview iframe { height: 340px; }
 .compare .doc-preview img { max-height: 340px; }
+.compare .dialog-actions, .share .dialog-actions { flex-wrap: wrap; }
 .compare-done { display: flex; gap: 6px; align-items: center; margin: 14px 0 0; font-size: 0.92rem; }
 .compare-box { display: grid; gap: 8px; }
 .compare-box p { margin: 0; }
