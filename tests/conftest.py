@@ -39,6 +39,13 @@ def render_pdf(text: str) -> bytes:
     return buf.getvalue()
 
 
+@pytest.fixture(autouse=True)
+def default_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test away from the owner's real ``data/`` and ``browser-profile/``."""
+    monkeypatch.setenv("RENDICIONES_DATA_DIR", str(tmp_path / "default-data"))
+    monkeypatch.setenv("RENDICIONES_BROWSER_PROFILE", str(tmp_path / "default-profile"))
+
+
 @pytest.fixture
 def pdf_of() -> PdfFactory:
     """Build the PDF bytes of a text fixture by name."""
