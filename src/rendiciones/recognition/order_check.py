@@ -29,7 +29,7 @@ MAX_UNREAD = 0.02  # share of the page: a small signature fits, a small tilted b
 PAYMENT_WORDS = re.compile(
     r"\$|\b(?:BOLETAS?|FACTURAS?|HONORARIOS?|RECIBOS?|VOUCHER|COMPROBANTES?|TICKET|TIMBRE|"
     r"S\.?I\.?I|I\.?V\.?A|CLP|PESOS|PAGO|PAGOS|PAGAD[AO]S?|PAGAR|COPAGO|CANCELAD[AO]S?|"
-    r"CANCELAR|BONO|BONOS|REDCOMPRA|TRANSBANK|COBROS?|COSTOS?|RECIBI|"
+    r"CANCELAR|BONO|BONOS|HONOR|TRIBUTARI[AO]S?|REDCOMPRA|TRANSBANK|COBROS?|COSTOS?|RECIBI|"
     r"BONIFICA\w*|REEMBOLSO|MONTO|PRECIO|ARANCEL|NETO|SUBTOTAL|VUELTO|EN EFECTIVO|TARJETA|"
     r"TRANSFERENCIA|DEBITO|CREDITO)\b"
 )
@@ -38,7 +38,7 @@ GLUED_WORDS = re.compile(r"B[O0]LETA|FACTURA|H[O0]N[O0]RARI[O0]|T[O0]TALAPAGAR|C
 AMOUNT = re.compile(
     r"(?<!\d)\d{1,3}(?:[.,' \u2019]\d{3})+(?!\d)|(?<![\d.])[1-9]\d{1,3}000(?!\d)"
     r"|\d{1,3}[.,]\s\d{3}(?!\d)|\d{4,}\s?[.,]\s?-|\d{4,}\W{0,3}EFECTIVO"
-    r"|\b(?:TOTAL|VALOR|CONSULTAS?|ATENCION(?:ES)?)\W{0,10}\d{4,}"
+    r"|\b(?:TOTAL|VALOR|CONSULTAS?|ATENCION(?:ES)?)\W{0,10}(?:\d{4,}|\d{1,3}[.,]\d{2}\s\d\b)"
 )
 # Numbers that are not amounts: RUTs, exam codes (03.02.075) and phones of 8 to 11 digits.
 OTHER_NUMBERS = re.compile(
