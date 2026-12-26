@@ -143,6 +143,8 @@ export const LABELS = {
   },
   event: {
     creada: "Creada", editada: "Datos editados", estado: "Cambio de estado",
+    orden_compartida: "Orden médica de otra rendición agregada",
+    gasto_distinto: "Comparada con otra rendición: son gastos distintos",
     documentos_agregados: "Documentos agregados", documento_movido: "Documento movido",
     documento_quitado: "Documento quitado", documento_editado: "Documento editado",
     documento_adjuntado: "Documento adjuntado", valores_desbloqueados: "Datos recalculados desde los documentos",

@@ -2,7 +2,7 @@
 
 import { $, accountLabel, api, el, fmtDateTime, fmtMoney, plural, shared } from "./core.js";
 import { confirmDialog, toast } from "./feedback.js";
-import { refresh, state, subscribe } from "./rendiciones/store.js";
+import { pendingComparisons, refresh, state, subscribe } from "./rendiciones/store.js";
 
 const REPORT_LABELS = [
   ["unconfirmed", "sin enviar por monto sin confirmar"],
@@ -13,7 +13,7 @@ const REPORT_LABELS = [
   ["pending", "aún en revisión"], ["dry_run", "probada(s) sin enviar"],
   ["poll_errors", "sin poder consultar su estado"], ["errors", "con error"], ["skipped", "omitida(s)"],
   ["abonos_confirmed", "abono(s) confirmado(s) en el banco"],
-  ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
+  ["uncompared", "sin enviar por comparar"], ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
 ];
 let pipelineTimer = null;
 let pipelineWasRunning = false;
@@ -83,6 +83,13 @@ function describeReport(report) {
   return parts.length ? parts.join(" · ") : "no había nada que enviar ni consultar";
 }
 
+function warnUncompared(warning, ids) {
+  if (!ids.length) return;
+  warning.append(" Sin enviar porque comparten la orden médica de un gasto ya enviado: ",
+    ...ids.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
+    ". Ábrelas y compáralas: salen en la próxima pasada.");
+}
+
 function renderPipeline(data) {
   const job = data.job;
   const running = job && job.state === "running";
@@ -136,6 +143,7 @@ function renderPipeline(data) {
   } else {
     status.textContent = "";
   }
+  if (!running && !busyElsewhere) warnUncompared(warning, (job && job.report && job.report.uncompared) || []);
   return running || busyElsewhere;
 }
 
@@ -157,6 +165,11 @@ export async function loadPipeline() {
   if (active && !$("#view-rendiciones").hidden) pipelineTimer = setTimeout(loadPipeline, 2000);
 }
 
+function uncomparedNote() {
+  const ids = state.items.filter((r) => r.status !== "borrador" && pendingComparisons(r).length).map((r) => `#${r.id}`);
+  return ids.length ? el("p", {}, `Sin enviar hasta que las compares con otra: ${ids.join(", ")}.`) : null;
+}
+
 /** What a real pass would send: rendiciones with an account waiting to receive them. */
 function submitSummary() {
   const counts = queueCounts();
@@ -171,6 +184,7 @@ function submitSummary() {
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
     doubtful.length ? el("p", {}, `Sin enviar hasta que confirmes su monto: ${doubtful.join(", ")}.`) : null,
     el("ul", { class: "dialog-list" }, lines),
+    uncomparedNote(),
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));
 }
 

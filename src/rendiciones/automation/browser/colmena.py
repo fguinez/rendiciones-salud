@@ -34,6 +34,7 @@ from rendiciones.automation.base import (
     SessionExpiredError,
     StatusResult,
     SubmissionResult,
+    UncomparedExpenseError,
 )
 from rendiciones.automation.browser.autologin import AutoLogin, LoginFailure
 from rendiciones.automation.browser.common import (
@@ -381,7 +382,7 @@ class ColmenaBrowserClient:
                 excedentes = self._finish(page)
                 request_id = self._read_request_id(page)
                 self.ledger.set_marker(rendicion.id, PORTAL, MARKER_DONE, request_id)
-            except SessionExpiredError:
+            except (SessionExpiredError, UncomparedExpenseError):
                 raise
             except Exception:
                 self._save_failure_screenshot(page, rendicion.id)
