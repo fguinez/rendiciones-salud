@@ -193,6 +193,7 @@ class DocumentView:
     created_at: datetime
     used_in: tuple[int, ...] = ()  # rendiciones the user confirmed for a shared orden médica
     edited_fields: frozenset[str] = frozenset()
+    batch_id: str | None = None
 
     @property
     def is_shared(self) -> bool:
@@ -246,6 +247,35 @@ class BankPaymentView:
 
 
 @dataclass(frozen=True)
+class AmountReview:
+    """What the user already decided about a rendición's monto.
+
+    Typing a monto also confirms it. A confirmation counts only while the monto and the boletas
+    (``document_ids``) are the ones the user saw. A ``typed`` monto is never recomputed on its own.
+    """
+
+    typed: bool = False
+    confirmed_monto: int | None = None
+    document_ids: frozenset[int] | None = frozenset()  # None: typed before they were recorded
+
+
+DateSource = tuple[int, str, date | None]  # document id, type and fecha
+
+
+@dataclass(frozen=True)
+class DateReview:
+    """What the user decided about the fecha de atención.
+
+    ``typed`` tells a fecha set by hand from one that stayed behind when the documents changed.
+    A confirmation keeps what the documents said at that moment.
+    """
+
+    typed: bool = False
+    confirmed: date | None = None
+    documents: frozenset[DateSource] = frozenset()
+
+
+@dataclass(frozen=True)
 class RendicionView:
     """Read model of a rendición handed to portal clients and the API."""
 
@@ -274,6 +304,15 @@ class RendicionView:
     chubb_resolved_at: datetime | None
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
+    amount_review: AmountReview = AmountReview()
+    date_review: DateReview = DateReview()
+
+    @property
+    def date_sources(self) -> frozenset[DateSource]:
+        """What the fecha de atención depends on, to tell whether a confirmation still counts."""
+        return frozenset(
+            (d.id, d.extraction.doc_type.value, d.extraction.fecha) for d in self.support_documents
+        )
 
     @property
     def missing_fields(self) -> list[str]:

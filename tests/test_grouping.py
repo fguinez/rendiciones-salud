@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 
 from rendiciones.domain import DocType, TipoPrestacion
-from rendiciones.grouping import SINGLE_DOC_CONFIDENCE, GroupItem, group_items, summarize
+from rendiciones.grouping import (
+    AMBIGUOUS_CONFIDENCE,
+    SINGLE_DOC_CONFIDENCE,
+    GroupItem,
+    group_items,
+    may_sum_boletas,
+    summarize,
+)
 
 PATIENT = "11111111-1"
 OTHER_PATIENT = "15555555-6"
@@ -273,3 +280,118 @@ def test_summarize_ignores_portal_documents() -> None:
     summary = summarize(items)
 
     assert summary.monto == 5000
+
+
+@pytest.mark.parametrize("ruts", [(LAB, None), (None, LAB), (None, None), (LAB, LAB)])
+def test_summarize_counts_copies_of_one_boleta_once(ruts: tuple[str | None, str | None]) -> None:
+    """Copies with the same folio add their amount once, even if one lacks the provider RUT."""
+    items = [
+        boleta(i, folio="4501", provider_rut=rut, monto=28000) for i, rut in enumerate(ruts, 1)
+    ]
+
+    summary = summarize(items)
+
+    assert summary.monto == 28000
+
+
+def test_copy_without_rut_does_not_bridge_two_providers() -> None:
+    """The same folio from two providers is two boletas, whatever a copy without RUT says."""
+    items = [
+        boleta(1, folio="4501", monto=28000),
+        boleta(2, folio="4501", monto=28000, provider_rut=None),
+        boleta(3, folio="4501", monto=40000, provider_rut=CLINIC),
+    ]
+
+    groups = group_items(items)
+
+    assert [g.doc_ids for g in groups] == [[1, 2], [3]]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"folio": "4501"}, {}),
+        ({}, {}),
+        ({"folio": "4501", "folder": "f"}, {"folder": "f", "fecha": date(2026, 10, 5)}),
+        ({"folio": "4501", "monto": 28000}, {"folio": "4501", "monto": 40000}),
+        (
+            {"folio": "4501", "monto": 28000},
+            {"folio": "4501", "monto": 28000, "fecha": date(2026, 10, 10)},
+        ),
+    ],
+    ids=[
+        "one-folio-missing",
+        "both-folios-missing",
+        "linked-by-folder",
+        "amounts-disagree",
+        "dates-disagree",
+    ],
+)
+def test_ambiguous_boletas_are_left_for_review(
+    first: dict[str, Any], second: dict[str, Any]
+) -> None:
+    """A group whose total depends on a guess gets a confidence below the review threshold."""
+    items = [boleta(1, **first), boleta(2, **second)]
+
+    groups = group_items(items)
+
+    assert [g.doc_ids for g in groups] == [[1, 2]]
+    assert groups[0].confidence == AMBIGUOUS_CONFIDENCE
+    assert "revisa" in groups[0].reason
+
+
+def test_same_folio_with_other_date_and_amount_stays_apart() -> None:
+    """Two boletas whose folio was misread as the same number are not merged."""
+    items = [
+        boleta(1, folio="1234", monto=28000),
+        boleta(2, folio="1234", monto=40000, fecha=date(2026, 10, 10)),
+    ]
+
+    groups = group_items(items)
+
+    assert [g.doc_ids for g in groups] == [[1], [2]]
+
+
+def test_support_document_does_not_bridge_two_patients() -> None:
+    """An orden without patient RUT cannot join the boletas of two different patients."""
+    items = [
+        boleta(1, folio="4501", monto=28000),
+        boleta(2, folio="4501", monto=28000, patient_rut=OTHER_PATIENT),
+        GroupItem(
+            doc_id=3, doc_type=DocType.ORDEN_MEDICA, provider_rut=LAB, fecha=date(2026, 10, 3)
+        ),
+    ]
+
+    groups = group_items(items)
+
+    assert len(groups) == 2
+
+
+@pytest.mark.parametrize(
+    ("boletas", "monto", "expected"),
+    [
+        ([{"monto": 28000}, {"monto": 28000}], 56000, True),
+        ([{"monto": 28000, "folio": "4501"}, {"monto": 40000}], 68000, True),
+        ([{"monto": 28000}, {"monto": 40000}], 40000, False),
+        ([{"monto": 28000}, {"monto": 28000}], None, False),
+        ([{"monto": 28000}, {"monto": None}], 28000, False),
+        ([{"monto": 28000}], 28000, False),
+        ([{"monto": 28000, "folio": "4501"}, {"monto": 40000, "folio": "4502"}], 68000, False),
+        ([{"monto": 28000}, {"monto": 28000, "fecha": date(2026, 10, 9)}], 56000, False),
+    ],
+    ids=[
+        "no folios",
+        "one folio",
+        "monto of one boleta",
+        "no monto",
+        "one unread monto",
+        "lone boleta",
+        "different folios",
+        "different dates",
+    ],
+)
+def test_may_sum_boletas(boletas: list[dict[str, Any]], monto: int | None, expected: bool) -> None:
+    """Only a monto above every boleta, with a pair that cannot be told apart, is doubtful."""
+    items = [boleta(i, **fields) for i, fields in enumerate(boletas, start=1)]
+
+    assert may_sum_boletas(items, monto) is expected

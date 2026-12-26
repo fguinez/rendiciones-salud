@@ -8,7 +8,7 @@ import { isShared } from "./share.js";
 import { pendingComparisons } from "./store.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
-  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, providerOf, refresh, setQuery, state, subscribe,
+  amountWarning, blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, needsAttention, needsReview, providerOf, refresh, setQuery, state, subscribe,
   supportDocs, viewByKey, visibleItems,
 } from "./store.js";
 import { chooseFiles } from "./upload.js";
@@ -20,6 +20,16 @@ const STATUS_ICON = {
 
 export function statusBadge(status) {
   return el("span", { class: `badge status-${status}` }, icon(STATUS_ICON[status] || "circle"), statusLabel(status));
+}
+
+export const DEADLINE_ICON = { vigente: "clock", urgente: "alert", vencido: "x", sin_fecha: "alert", fecha_futura: "alert" };
+
+function deadlineLine(r) {
+  const d = r.chubb_deadline;
+  if (!d) return null;
+  const date = r.fecha_atencion ? ` · atención ${fmtDate(r.fecha_atencion)}${d.date_doubt ? " (fecha dudosa)" : ""}` : "";
+  const colmena = !d.colmena_hurry ? "" : d.colmena_late ? " · envíala ya a Colmena" : ` · a Colmena a más tardar el ${fmtDate(d.colmena_by)}`;
+  return el("span", { class: `c-deadline ${d.state}` }, icon(DEADLINE_ICON[d.state]), el("span", {}, d.label + date + colmena));
 }
 
 const SORTABLE = { id: "desc", fecha: "desc", monto: "desc", estado: "asc" };
@@ -64,7 +74,7 @@ function header(shown) {
 
 function row(r) {
   const issues = blockers(r);
-  const attention = issues.length > 0 && r.status !== "lista";
+  const attention = needsAttention(r);
   const open = state.query.r === r.id;
   const selected = state.selected.has(r.id);
   const docs = supportDocs(r).length;
@@ -73,7 +83,8 @@ function row(r) {
   // The badge already says "Error": the line gives the reason instead, when there is one.
   if (r.status === "error") {
     if (r.error_message) sub.push(el("span", { class: "issue bad reason", title: r.error_message }, icon("alert"), el("span", {}, r.error_message)));
-  } else if (attention) {
+    if (r.monto_por_confirmar) sub.push(el("span", { class: "issue amount" }, icon("alert"), amountWarning(r)));
+  } else if (needsReview(r)) {
     sub.push(el("span", { class: `issue ${issues[0].level}` }, icon("alert"), issues[0].text.replace(/:.*$/, ""),
       issues.length > 1 ? ` +${issues.length - 1}` : ""));
   }
@@ -96,7 +107,8 @@ function row(r) {
   el("span", { class: "c-id" }, `#${r.id}`),
   el("span", { class: "c-main" },
     el("span", { class: `c-title${r.tipo_prestacion ? "" : " empty"}` }, tipoLabel(r.tipo_prestacion) || "Sin tipo de prestación"),
-    sub.length ? el("span", { class: "c-sub" }, ...sub.flatMap((s, i) => (i ? [el("span", { class: "sep", "aria-hidden": "true" }, "·"), s] : [s]))) : null),
+    sub.length ? el("span", { class: "c-sub" }, ...sub.flatMap((s, i) => (i ? [el("span", { class: "sep", "aria-hidden": "true" }, "·"), s] : [s]))) : null,
+    deadlineLine(r)),
   el("span", { class: `c-fecha${r.fecha_atencion ? "" : " empty"}` }, fmtDate(r.fecha_atencion)),
   el("span", { class: `c-monto${r.monto == null ? " empty" : ""}` }, fmtMoney(r.monto)),
   el("span", { class: "c-docs", title: plural(docs, "documento", "documentos") }, icon("file"), String(docs),
@@ -220,8 +232,8 @@ function renderBulkBar(shown) {
     el("div", { class: "bulk-actions" },
       bulkButton(ready.length && ready.length < picked.length ? `Marcar listas (${ready.length})` : "Marcar listas", "check", ready,
         "Solo se marcan borradores con tipo, fecha y monto", async () => {
-          await setStatus(ready, "lista");
-          if (skipped.length) toast(`Quedaron en borrador: ${skipped.join(", ")}`, "info");
+          const done = await setStatus(ready, "lista");
+          if (done.length && skipped.length) toast(`Quedaron en borrador: ${skipped.join(", ")}`, "info");
         }, "primary"),
       bulkButton("Volver a borrador", "pencil", back, "Solo para listas, rechazadas por Colmena o con error", () => setStatus(back, "borrador")),
       bulkButton("Unir en una rendición", "merge", canMerge ? picked.map((r) => r.id) : [],

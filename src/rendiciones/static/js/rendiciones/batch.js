@@ -6,7 +6,7 @@ import { moveDocs } from "./actions.js";
 import { drag, endDocDrag, startDocDrag } from "./dnd.js";
 import { isShared } from "./share.js";
 import { statusBadge } from "./list.js";
-import { isEditable, LOW_GROUPING, setQuery, state, subscribe } from "./store.js";
+import { amountWarning, isEditable, lowGrouping, setQuery, state, subscribe } from "./store.js";
 
 const review = { docs: new Set(), selected: new Set(), unsubscribe: null, returnFocus: null };
 
@@ -109,10 +109,13 @@ function chip(r, d, extended) {
   return li;
 }
 
+const toReview = (r) => r.monto_por_confirmar || lowGrouping(r);
+
 function groupCard(r, all) {
   const docs = r.documents;
   const extended = docs.some((d) => !review.docs.has(d.id));
-  const low = r.grouping_confidence < LOW_GROUPING;
+  const low = toReview(r);
+  const lead = r.monto_por_confirmar ? `${amountWarning(r)}. ` : "Revisa este grupo. ";
   const others = all.filter((g) => g.id !== r.id && isEditable(g));
   const mergeBtn = isEditable(r) && others.length && !r.documents.some(isShared) ? el("button", {
     class: "button ghost small", type: "button", "data-focus-key": `merge-${r.id}`,
@@ -132,7 +135,7 @@ function groupCard(r, all) {
       r.status === "borrador" ? null : statusBadge(r.status),
       mergeBtn),
     low
-      ? el("p", { class: "group-note warn" }, icon("alert"), el("span", {}, el("strong", {}, "Revisa este grupo. "), `${r.grouping_reason} · confianza ${pct(r.grouping_confidence)}`))
+      ? el("p", { class: "group-note warn" }, icon("alert"), el("span", {}, el("strong", {}, lead), `${r.grouping_reason} · confianza ${pct(r.grouping_confidence)}`))
       : el("p", { class: "group-note" }, `${r.grouping_reason} · confianza ${pct(r.grouping_confidence)}`),
     el("ul", { class: "doc-chips", "aria-label": `Documentos de #${r.id}` }, docs.map((d) => chip(r, d, extended))));
   if (isEditable(r)) dropZone(section, r.id);
@@ -159,7 +162,7 @@ function render() {
   const dialog = $("#batch-dialog");
   const all = groups();
   for (const id of [...review.selected]) if (!state.docOwner.has(id)) review.selected.delete(id);
-  const low = all.filter((g) => g.grouping_confidence < LOW_GROUPING).length;
+  const low = all.filter(toReview).length;
   const newZone = el("div", { class: "group new-group", "aria-hidden": "true" }, icon("plus"), "Suelta aquí para crear una rendición nueva");
   dropZone(newZone, null);
   let inner = dialog.querySelector(".batch-inner");

@@ -14,11 +14,35 @@ Detalle de cada parte de la app. Para empezar, ver el [README](../README.md).
 En la interfaz puedes elegir archivos, elegir una carpeta completa o arrastrar archivos y
 carpetas (se recorren subcarpetas). Se aceptan PDF, JPG, PNG, HEIC y WEBP de hasta 25 MB;
 el tipo se valida por contenido (magic bytes), no por extensión. Cada archivo muestra su
-resultado (tipo detectado, duplicado o error). Luego los documentos se agrupan en
-rendiciones; en cada tarjeta puedes mover documentos a otra rendición o a una nueva, editar
-tipo de prestación, fecha y monto, eliminar, y marcarla como **lista para enviar**. Cada
-tarjeta muestra el avance por cuenta: un punto por cuenta (Colmena, Chubb) con su color y
-estado (pendiente, por enviar, en revisión, aprobada, rechazada, error, no continúa).
+resultado (tipo detectado, duplicado o error). Si un archivo ya estaba subido pero quedó
+sin rendición (por ejemplo, porque se cerró la página antes de agrupar), volver a subirlo lo
+agrupa con los demás (si la otra subida es muy reciente, espera un minuto y presiona
+**Reintentar**). Luego los documentos se agrupan en rendiciones; en cada tarjeta puedes
+mover documentos a otra rendición o a una nueva, editar tipo de prestación, fecha y monto,
+eliminar, y marcarla como **lista para enviar**. Cada tarjeta muestra el avance por cuenta:
+un punto por cuenta (Colmena, Chubb) con su color y estado (pendiente, por enviar, en
+revisión, aprobada, rechazada, error, no continúa).
+
+La pestaña **Resumen** (`#resumen?year=2026`) muestra, por año, cuánto se gastó y en qué quedó,
+también por tipo de prestación y por prestador. El año es el de la **fecha de atención**. Cada
+monto se reparte en cuatro partes que siempre suman lo gastado:
+
+| Parte | Qué incluye |
+| --- | --- |
+| Aprobado por Colmena · por Chubb | lo que respondió cada aseguradora para la solicitud vigente, haya llegado o no al banco |
+| Pendiente | lo que está por enviar, en revisión o con error, y las aprobaciones sin monto informado |
+| De tu bolsillo | lo que quedó tras la respuesta final: no cubierto, rechazado, o el saldo de Colmena si Chubb no está en el flujo |
+
+- Una rendición en `error` conserva lo ya aprobado y el resto queda pendiente. Si falló después
+  de una respuesta final, vale esa respuesta.
+- No se suman, y se cuentan aparte: borradores (también los reabiertos tras un envío), montos por
+  confirmar y rendiciones sin monto o sin una fecha válida. Si las aseguradoras aprueban más que el monto, el
+  exceso se avisa y tampoco se suma.
+- «Llegó al banco» viene de la verificación de abonos (ver más abajo) y se muestra aparte de lo
+  aprobado. Los excedentes de Colmena no se incluyen, aunque hayan
+  llegado en la misma transferencia: se leen del PDF del comprobante, no de su respuesta.
+- La mediana de días va desde el envío hasta que la app vio la respuesta, así que depende de cada
+  cuánto se hacen las pasadas.
 
 Mientras una rendición está en borrador o lista, su panel muestra **qué falta antes de
 enviar**, y cada línea lleva al campo o documento que hay que arreglar. Hay tres grupos:
@@ -175,10 +199,17 @@ Seguridad ante dobles envíos:
   `colmena-ID-error-<fecha>.png` en `screenshots/` dentro de la carpeta de datos, solo en tu
   equipo.
 
-Si la sesión expiró y no se pudo volver a iniciar con la cuenta guardada, la rendición en
-curso pasa a `error` con el mensaje "inicia sesión desde Cuentas o con
-`rendiciones login colmena`" (o `chubb`) y ese portal se omite en el resto de la pasada.
-Después de iniciar sesión, devuelve la rendición a su estado anterior desde la interfaz o con
+Si falla la **consulta de estado** de una rendición ya enviada (portal caído, sesión expirada),
+la rendición sigue en `colmena_enviada` o `chubb_enviada` y la próxima pasada la consulta de
+nuevo: no hay que reenviarla. Mientras la consulta falle, el motivo aparece en la rendición,
+que queda en **Requiere atención**; el historial guarda desde cuándo falla. Cada pasada también
+la informa en el panel de envío y, por consola, en `poll_errors` y en un aviso.
+
+Si la sesión expiró y no se pudo volver a iniciar con la cuenta guardada, el mensaje es "inicia
+sesión desde Cuentas o con `rendiciones login colmena`" (o `chubb`) y ese portal se omite en el
+resto de la pasada. Si pasó al consultar un estado, basta con iniciar sesión. Si pasó al enviar
+o al descargar el comprobante, la rendición en curso queda en `error`: después de iniciar
+sesión, devuélvela a su estado anterior desde la interfaz o con
 `POST /api/rendiciones/{id}/status`.
 
 ## Una orden médica para varias rendiciones
@@ -248,7 +279,10 @@ Etapa 1: Colmena   →   Etapa 2: Chubb + Abono Colmena   →   Etapa 3: Abono C
   en `data/bank.json`.
 - **Cómo se calza.** Solo cuentan los abonos de esa aseguradora que llegaron después del
   envío. Un abono confirma la combinación más pequeña de rendiciones aprobadas pendientes
-  cuyos montos suman exactamente su monto (una aseguradora puede pagar varias juntas). Un abono ya usado no vuelve a usarse.
+  cuyos montos suman exactamente su monto (una aseguradora puede pagar varias juntas). Si
+  varias calzan, gana la más antigua. El monto exacto de una sola rendición se busca entre
+  todas las pendientes; las combinaciones, solo entre las 16 más antiguas. Un abono ya usado
+  no vuelve a usarse.
 - **Estados del nodo.** Pendiente (la aseguradora aún no aprueba) · Esperando abono ·
   Abonado (con el ID Transacción del banco) · No llegó (pasaron los días de espera) · Sin
   abono (rechazada o monto 0). Un abono que llega tarde igual pasa a Abonado.
@@ -293,6 +327,29 @@ cualquier estado → error → (estado anterior | borrador)
 Cada cambio queda en el historial (`events`), junto con los N° de solicitud, resultados,
 montos bonificados/reembolsados y el comprobante de bonificación adjunto.
 
+## Plazo para Chubb
+
+La app solo envía a Chubb atenciones de hasta 60 días: el día 60 todavía sale y el 61 ya no. Es
+una regla de la app, no un plazo informado por la aseguradora; confírmalo en tu póliza. Mientras
+Chubb esté en el **Flujo** y la rendición no se le haya enviado, la lista y el panel muestran
+cuántos días quedan junto a la **fecha de atención**, contados con el día local del computador y
+con la misma revisión que se hace antes de enviar.
+
+- Pasan a **Requiere atención** las que tienen 10 días o menos, las vencidas y las que no tienen
+  fecha o la tienen en el futuro. La vista se puede ordenar por **Plazo para Chubb**.
+- Dice **fecha dudosa** si alguna boleta se reconoció con poca confianza o no tiene fecha, si hay
+  otra boleta con una fecha anterior, si la fecha no viene de una boleta o si quedó distinta a la
+  de los documentos sin que la hayas escrito tú. Se corrige o se confirma en el panel; la confirmación deja de valer si cambian la fecha o los documentos. La
+  confianza mide el documento completo, así que una fecha mal leída puede pasar sin aviso:
+  compárala siempre con la boleta.
+- Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena a más
+  tardar el…**,
+  según los días en que aprobó 8 de cada 10 (de las últimas 20). La demora se cuenta hasta que
+  la app vio la aprobación. Si faltan 3 días o menos para esa fecha, también requiere atención.
+- Si vuelve a **borrador** después de haberse enviado a Chubb, el plazo reaparece y avisa que ya
+  tiene una solicitud allí.
+- `rendiciones status` muestra los mismos plazos, del más próximo al más lejano.
+
 ## Automatización de portales
 
 `rendiciones.automation.base` define los protocolos:
@@ -319,7 +376,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 
 | Método | Ruta | Uso |
 | --- | --- | --- |
-| GET | `/api/rendiciones?status=lista` | rendiciones listas, con rutas absolutas de archivos |
+| GET | `/api/rendiciones?status=lista` | rendiciones listas, con rutas absolutas de archivos; no envíes las que traen `monto_por_confirmar` |
 | GET | `/api/rendiciones/{id}` · `/events` | detalle e historial |
 | GET | `/api/rendiciones/{id}/checklist` | qué falta (`falta`) o conviene revisar (`revisa`) antes de enviarla; con `?files=false` responde de inmediato, sin abrir los documentos |
 | POST | `/api/rendiciones/{id}/submissions` | `{"portal": "colmena"\|"chubb", "request_id": "..."}` |
@@ -328,7 +385,10 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST | `/api/rendiciones/{id}/status` | `{"status": "...", "error_message"}` (validado) |
 | PATCH/DELETE | `/api/rendiciones/{id}` | editar / eliminar (solo borrador o lista) |
 | POST | `/api/rendiciones/{id}/recompute` | descartar valores manuales y recalcular desde los documentos |
+| POST | `/api/rendiciones/{id}/confirm-amount` | `{"monto"}` confirma un monto que puede sumar más de una boleta (`monto_por_confirmar`); sin eso, pasar a `lista` responde 409 |
+| POST | `/api/rendiciones/{id}/confirm-date` | `{"fecha_atencion"}` confirma una fecha dudosa (`chubb_deadline.date_doubt`); no cambia lo que se envía |
 | PUT | `/api/rendiciones/{id}/grouping` | `{"confidence", "reason"}` (restaurar agrupación al deshacer) |
+| GET | `/api/summary?year=2026` | resumen del año de atención (sin `year`: el actual o el último con datos) |
 | POST | `/api/uploads` | multipart `files[]`, `paths[]`, `batch_id`, `group` |
 | POST | `/api/batches/{batch_id}/group` | agrupar un lote subido con `group=false` |
 | POST/DELETE | `/api/documents/{id}/move` · `/api/documents/{id}` | mover / eliminar documento |
@@ -355,6 +415,7 @@ src/rendiciones/
   services.py      ingesta, agrupación, edición (fachada usada por API y CLI)
   pipeline.py      orquestación de envíos y consultas + record_submission/record_result
   workflow.py      a qué cuentas va cada rendición y en qué orden (data/workflow.json)
+  summary.py       resumen anual (funciones puras): gastado, aprobado, pendiente, de tu bolsillo
   runner.py        pasadas lanzadas desde la interfaz, en un hilo aparte
   locking.py       candado entre procesos para el navegador compartido
   accounts.py      cuentas en la interfaz: credenciales, historial y trabajos de login
@@ -362,6 +423,7 @@ src/rendiciones/
   domain.py        tipos de documento, prestaciones, estados y transiciones
   db.py            SQLite (consultas parametrizadas), historial de eventos
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
+  deadlines.py     días que quedan para enviar a Chubb y fecha sugerida para Colmena
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
   sharing.py       comparación de dos rendiciones con la misma orden médica
@@ -376,7 +438,7 @@ src/rendiciones/
                    login.py, autologin.py (llena el login con la cuenta guardada)
   static/          interfaz (HTML/JS/CSS sin dependencias, módulos ES sin build)
     js/            core.js (helpers, API), feedback.js (toasts, diálogos), flow.js,
-                   pipeline.js, flujo.js, cuentas.js
+                   pipeline.js, resumen.js, flujo.js, cuentas.js
       rendiciones/ store.js (estado y URL), filters.js, list.js, panel.js (panel lateral),
                    batch.js (revisión del lote), upload.js, dnd.js, actions.js, index.js
 ```
@@ -412,4 +474,10 @@ Los tests de navegador (`-m browser`) corren contra páginas locales que imitan 
   esas rendiciones quedan en `error` con el motivo.
 - El clasificador por reglas depende de la calidad del texto/OCR; revisa los datos antes de
   marcar una rendición como lista.
-- La agrupación es heurística; la confianza y el motivo se muestran en cada tarjeta.
+- La agrupación es heurística; la confianza y el motivo se muestran en cada tarjeta. Si a una
+  boleta le falta el folio, o dos copias del mismo folio tienen fechas o montos distintos, el grupo
+  queda con confianza baja: revisa el monto antes de marcarlo como listo. Si el monto
+  puede sumar más de una boleta, la app lo avisa y pide confirmarlo antes de marcarla como lista;
+  el aviso se va al confirmar, corregir el monto o separar los documentos, y vuelve si las boletas
+  cambian. Una pasada nunca envía una rendición con el monto sin confirmar, aunque ya esté lista: la
+  informa en `unconfirmed` y sigue con las demás.

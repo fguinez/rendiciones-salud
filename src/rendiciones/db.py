@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
@@ -13,7 +13,9 @@ from typing import Any
 
 from rendiciones.config import FILE_MODE
 from rendiciones.domain import (
+    AmountReview,
     BankPaymentView,
+    DateReview,
     DocRole,
     DocType,
     DocumentEdit,
@@ -265,6 +267,14 @@ class NotFoundError(LookupError):
     """Raised when a rendición or document does not exist."""
 
 
+class DuplicateDocumentError(ValueError):
+    """Raised when inserting a file whose digest is already stored."""
+
+    def __init__(self, existing: DocumentView) -> None:
+        super().__init__(f"document {existing.id} already has this digest")
+        self.existing = existing
+
+
 def utcnow() -> datetime:
     """Current UTC time (seconds precision)."""
     return datetime.now(UTC).replace(microsecond=0)
@@ -334,7 +344,11 @@ class Repository:
         rendicion_id: int | None = None,
         role: DocRole = DocRole.SOPORTE,
     ) -> int:
-        """Insert a document and return its id."""
+        """Insert a document and return its id.
+
+        Raises DuplicateDocumentError if the digest is already stored, e.g. by a
+        simultaneous upload of the same file.
+        """
         ex = extraction
         with self.connect() as conn:
             cur = conn.execute(
@@ -342,7 +356,8 @@ class Repository:
                     stored_path, mime, size, role, doc_type, provider_name, provider_rut,
                     patient_rut, fecha, monto, folio, tipo_prestacion, confidence, classifier,
                     extras_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sha256) DO NOTHING""",
                 (
                     rendicion_id,
                     batch_id,
@@ -367,6 +382,9 @@ class Repository:
                     utcnow().isoformat(),
                 ),
             )
+            if cur.rowcount == 0:
+                row = conn.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+                raise DuplicateDocumentError(self._doc(row))
             return int(cur.lastrowid or 0)
 
     def get_document(self, doc_id: int) -> DocumentView:
@@ -390,6 +408,19 @@ class Repository:
         with self.connect() as conn:
             rows = conn.execute(query + " ORDER BY id", params).fetchall()
         return [self._doc(r) for r in rows]
+
+    def adopt_document(self, doc: DocumentView, batch_id: str, folder: str) -> bool:
+        """Move an ungrouped document to another batch; False if it changed since read.
+
+        ``folder`` replaces the stored one unless empty, because grouping uses it.
+        """
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE documents SET batch_id = ?, folder = ? WHERE id = ? AND batch_id IS ? "
+                "AND rendicion_id IS NULL AND role = 'soporte'",
+                (batch_id, folder or doc.folder, doc.id, doc.batch_id),
+            )
+        return cur.rowcount == 1
 
     def documents_of(self, rendicion_ids: Sequence[int]) -> list[DocumentView]:
         """All documents belonging to the given rendiciones."""
@@ -579,8 +610,14 @@ class Repository:
             payments = conn.execute(
                 "SELECT * FROM bank_payments WHERE rendicion_id = ?", (rendicion_id,)
             ).fetchall()
+            reviews = self._amount_reviews(conn, rendicion_id)
+            dates = self._date_reviews(conn, rendicion_id)
         return self._rendicion(
-            row, [self._doc(d) for d in docs], {p["account"]: self._payment(p) for p in payments}
+            row,
+            [self._doc(d) for d in docs],
+            {p["account"]: self._payment(p) for p in payments},
+            reviews.get(rendicion_id),
+            dates.get(rendicion_id),
         )
 
     def list_rendiciones(self, status: Status | None = None) -> list[RendicionView]:
@@ -597,6 +634,8 @@ class Repository:
                 f"JOIN {_USES} uses ON uses.document_id = documents.id ORDER BY {_DOCUMENT_ORDER}"
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
+            reviews = self._amount_reviews(conn)
+            dates = self._date_reviews(conn)
         by_rid: dict[int, list[DocumentView]] = {}
         for d in docs:
             by_rid.setdefault(int(d["user_id"]), []).append(self._doc(d))
@@ -604,7 +643,13 @@ class Repository:
         for p in payments:
             paid.setdefault(int(p["rendicion_id"]), {})[p["account"]] = self._payment(p)
         return [
-            self._rendicion(r, by_rid.get(int(r["id"]), []), paid.get(int(r["id"]), {}))
+            self._rendicion(
+                r,
+                by_rid.get(int(r["id"]), []),
+                paid.get(int(r["id"]), {}),
+                reviews.get(int(r["id"])),
+                dates.get(int(r["id"])),
+            )
             for r in rows
         ]
 
@@ -623,8 +668,9 @@ class Repository:
         *,
         lock: bool,
         event_kind: str = "editada",
+        detail: dict[str, Any] | None = None,
     ) -> None:
-        """Update tipo_prestacion / fecha_atencion / monto."""
+        """Update tipo_prestacion / fecha_atencion / monto; ``detail`` is added to the event."""
         unknown = set(values) - set(_EDITABLE_FIELDS)
         if unknown:
             raise ValueError(f"campos no editables: {sorted(unknown)}")
@@ -640,7 +686,8 @@ class Repository:
                 (*params, 1 if lock else 0, utcnow().isoformat(), rendicion_id),
             )
             if lock:
-                self._event(conn, rendicion_id, event_kind, None, None, {"fields": sorted(values)})
+                event = {"fields": sorted(values), **(detail or {})}
+                self._event(conn, rendicion_id, event_kind, None, None, event)
 
     def unlock_fields(self, rendicion_id: int) -> None:
         """Let tipo_prestacion / fecha_atencion / monto follow the documents again."""
@@ -669,17 +716,25 @@ class Repository:
         kind: str = "estado",
         detail: dict[str, Any] | None = None,
         updates: dict[str, Any] | None = None,
+        guard: Callable[[RendicionView], None] | None = None,
     ) -> RendicionView:
-        """Validate and apply a status change, plus optional result fields, atomically."""
+        """Validate and apply a status change, plus optional result fields, atomically.
+
+        ``guard`` may raise to refuse it; nobody else can write between the guard and the change.
+        """
         updates = dict(updates or {})
         unknown = set(updates) - _RESULT_FIELDS
         if unknown:
             raise ValueError(f"campos desconocidos: {sorted(unknown)}")
         with self.connect() as conn:
+            if guard:
+                conn.execute("BEGIN IMMEDIATE")
             row = self._require(conn, rendicion_id)
             current = Status(row["status"])
             previous = Status(row["status_before_error"]) if row["status_before_error"] else None
             check_transition(current, target, previous)
+            if guard:
+                guard(self.get_rendicion(rendicion_id))
             if target == Status.ERROR:
                 updates["status_before_error"] = current.value
             elif current == Status.ERROR:
@@ -762,6 +817,21 @@ class Repository:
                 detail=json.loads(r["detail_json"]),
             )
             for r in rows
+        ]
+
+    def colmena_waits(self, limit: int = 20) -> list[tuple[datetime, datetime]]:
+        """(submitted, resolved) times of the latest requests that Colmena approved."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT colmena_submitted_at, colmena_resolved_at FROM rendiciones "
+                "WHERE colmena_resolved_at >= colmena_submitted_at "
+                "AND json_extract(colmena_result_json, '$.outcome') = 'approved' "
+                "ORDER BY colmena_resolved_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            (datetime.fromisoformat(submitted), datetime.fromisoformat(resolved))
+            for submitted, resolved in rows
         ]
 
     # ----------------------------------------------------------- submission markers
@@ -1274,7 +1344,78 @@ class Repository:
             created_at=datetime.fromisoformat(row["created_at"]),
             used_in=tuple(json.loads(row["used_in"])) if "used_in" in row.keys() else (),  # noqa: SIM118
             edited_fields=frozenset(json.loads(row["edited_fields_json"])),
+            batch_id=row["batch_id"],
         )
+
+    @staticmethod
+    def _amount_reviews(
+        conn: sqlite3.Connection, rendicion_id: int | None = None
+    ) -> dict[int, AmountReview]:
+        """Replay the events that settle a monto: typed, confirmed or recomputed.
+
+        Older edits did not record their boletas: they count until the documents change.
+        """
+        rows = conn.execute(
+            "SELECT rendicion_id, kind, detail_json FROM events "
+            "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados', "
+            "'documento_movido', 'documento_quitado', 'documento_adjuntado', "
+            "'documentos_agregados', 'documento_editado') "
+            "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
+            (rendicion_id, rendicion_id),
+        ).fetchall()
+        reviews: dict[int, AmountReview] = {}
+        for row in rows:
+            rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
+            review = reviews.get(rid, AmountReview())
+            unconfirmed = replace(review, confirmed_monto=None, document_ids=frozenset())
+            if row["kind"] == "monto_confirmado":
+                reviews[rid] = replace(
+                    review,
+                    confirmed_monto=detail["monto"],
+                    document_ids=frozenset(detail["document_ids"]),
+                )
+            elif row["kind"] == "valores_desbloqueados":
+                recorded = review if review.document_ids is not None else unconfirmed
+                reviews[rid] = replace(recorded, typed=False)
+            elif row["kind"] == "documento_editado":
+                if review.typed and detail.get("sum_changed"):
+                    reviews[rid] = unconfirmed
+            elif row["kind"] != "editada":
+                if review.document_ids is None:
+                    reviews[rid] = unconfirmed
+            elif "monto" in detail["fields"]:
+                ids = detail.get("document_ids")
+                reviews[rid] = AmountReview(
+                    typed=True,
+                    confirmed_monto=detail.get("monto"),
+                    document_ids=None if ids is None else frozenset(ids),
+                )
+        return reviews
+
+    @staticmethod
+    def _date_reviews(
+        conn: sqlite3.Connection, rendicion_id: int | None = None
+    ) -> dict[int, DateReview]:
+        """Replay the events that settle a fecha de atención: typed, confirmed or recomputed."""
+        rows = conn.execute(
+            "SELECT rendicion_id, kind, detail_json FROM events "
+            "WHERE kind IN ('editada', 'fecha_confirmada', 'valores_desbloqueados') "
+            "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
+            (rendicion_id, rendicion_id),
+        ).fetchall()
+        reviews: dict[int, DateReview] = {}
+        for row in rows:
+            rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
+            review = reviews.get(rid, DateReview())
+            if row["kind"] == "fecha_confirmada":
+                seen = detail.get("documents", [])  # absent in this feature's first events
+                sources = frozenset((i, kind, _d(fecha)) for i, kind, fecha in seen)
+                reviews[rid] = replace(review, confirmed=_d(detail["fecha"]), documents=sources)
+            elif row["kind"] == "valores_desbloqueados":
+                reviews[rid] = replace(review, typed=False)
+            elif "fecha_atencion" in detail["fields"]:
+                reviews[rid] = replace(review, typed=True)
+        return reviews
 
     @staticmethod
     def _payment(row: sqlite3.Row) -> BankPaymentView:
@@ -1294,6 +1435,8 @@ class Repository:
         row: sqlite3.Row,
         docs: list[DocumentView],
         payments: dict[str, BankPaymentView] | None = None,
+        amount_review: AmountReview | None = None,
+        date_review: DateReview | None = None,
     ) -> RendicionView:
         return RendicionView(
             id=int(row["id"]),
@@ -1325,6 +1468,8 @@ class Repository:
             chubb_resolved_at=_dt(row["chubb_resolved_at"]),
             documents=tuple(docs),
             bank_payments=payments or {},
+            amount_review=amount_review or AmountReview(),
+            date_review=date_review or DateReview(),
         )
 
 

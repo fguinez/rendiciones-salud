@@ -31,14 +31,15 @@ from rendiciones.bank import BankClient, BankError, BankMovement
 from rendiciones.bank.expected import expected_transfer
 from rendiciones.bank.matching import Expected, match_transfers
 from rendiciones.bank.settings import BankSettings
-from rendiciones.db import utcnow
+from rendiciones.db import NotFoundError, utcnow
 from rendiciones.domain import DocRole, InvalidTransitionError, RendicionView, Status
-from rendiciones.services import RendicionService
+from rendiciones.services import RendicionService, amount_needs_confirmation
 from rendiciones.workflow import (
     ABONADO,
     ACCOUNTS,
     DEFAULT_WORKFLOW,
     NO_LLEGO,
+    NodeState,
     Workflow,
     approved_monto,
 )
@@ -76,9 +77,11 @@ class PipelineReport:
     chubb_approved: list[int] = field(default_factory=list)
     chubb_rejected: list[int] = field(default_factory=list)
     pending: list[int] = field(default_factory=list)
+    poll_errors: list[int] = field(default_factory=list)
     errors: list[int] = field(default_factory=list)
     dry_run: list[int] = field(default_factory=list)
     skipped: list[int] = field(default_factory=list)
+    unconfirmed: list[int] = field(default_factory=list)
     sessions_expired: list[str] = field(default_factory=list)
     chubb_liquidaciones: list[int] = field(default_factory=list)
     abonos_confirmed: list[int] = field(default_factory=list)
@@ -133,6 +136,7 @@ def record_submission(
                 "colmena_request_id": request_id,
                 "colmena_submitted_at": now,
                 "bonificacion_document_id": None,
+                "error_message": None,
             },
         )
     else:
@@ -141,6 +145,7 @@ def record_submission(
             {
                 "chubb_request_id": request_id,
                 "chubb_submitted_at": now,
+                "error_message": None,
             },
         )
         current = service.repo.get_rendicion(rendicion_id)
@@ -173,6 +178,7 @@ def record_result(
             "colmena_result_json": result,
             "colmena_monto_bonificado": monto,
             "colmena_resolved_at": now,
+            "error_message": None,
         }
     else:
         target = Status.CHUBB_APROBADA if approved else Status.CHUBB_RECHAZADA
@@ -180,6 +186,7 @@ def record_result(
             "chubb_result_json": result,
             "chubb_monto_reembolsado": monto,
             "chubb_resolved_at": now,
+            "error_message": None,
         }
     return service.repo.transition(
         rendicion_id, target, kind=f"{portal.value}_resultado", detail=result, updates=updates
@@ -193,15 +200,25 @@ def error_text(prefix: str, exc: Exception) -> str:
     return f"{prefix}: {type(exc).__name__}"
 
 
+def poll_error_text(exc: Exception) -> str:
+    """Reason a status check failed: safe portal messages verbatim, else the type."""
+    if isinstance(exc, PortalError) and str(exc):
+        return str(exc)[:500]
+    return f"el portal no respondió como se esperaba ({type(exc).__name__})"
+
+
 class Pipeline:
     """Drives rendiciones through both portals using PortalClient implementations.
 
     With ``dry_run`` the clients are called to fill the forms (they must stop before any
     irreversible action), no status changes are recorded and polling is skipped.
 
-    A ``SessionExpiredError`` moves only the rendición being processed to ``error``; the
-    portal is then skipped for the rest of the run so an expired session cannot fail
-    every pending rendición at once.
+    A failed status check never moves a sent rendición: it stays ``*_enviada``, the reason
+    is kept in ``error_message`` until a check works, and the next run polls it again. A
+    failed submission or comprobante download moves it to ``error``.
+
+    After a ``SessionExpiredError`` the portal is skipped for the rest of the run, so an
+    expired session cannot fail every pending rendición at once.
 
     ``workflow`` sets which portals receive new submissions and in what order. Requests
     already sent to a portal outside the workflow are still polled to their outcome.
@@ -295,9 +312,66 @@ class Pipeline:
             logger.warning("rendicion %d could not be moved to error", rendicion_id)
         logger.warning("rendicion %d failed in pipeline", rendicion_id)
 
+    def _check_status(
+        self,
+        report: PipelineReport,
+        portal: Portal,
+        client: PortalClient,
+        rendicion: RendicionView,
+        request_id: str,
+    ) -> StatusResult | None:
+        """Ask the portal; None when the check failed or the status changed meanwhile."""
+        try:
+            status = client.check_status(request_id)
+        except Exception as exc:
+            if isinstance(exc, SessionExpiredError):
+                self._expired.add(portal.value)
+            if self._still_sent(rendicion):
+                report.poll_errors.append(rendicion.id)
+                self._note_poll(rendicion, portal, poll_error_text(exc))
+            logger.warning(
+                "rendicion %d: %s status check failed (%s)",
+                rendicion.id,
+                portal.value,
+                type(exc).__name__,
+            )
+            return None
+        if not self._still_sent(rendicion):
+            return None
+        self._note_poll(rendicion, portal, None)
+        return status
+
+    def _still_sent(self, rendicion: RendicionView) -> bool:
+        """False when a result or error was reported from outside while the check was running."""
+        return self.repo.get_rendicion(rendicion.id).status == rendicion.status
+
+    def _note_poll(self, rendicion: RendicionView, portal: Portal, problem: str | None) -> None:
+        """Keep the last check's ``problem``; the history only gets an event when it changes."""
+        if problem == rendicion.error_message:
+            return
+        detail = {"portal": portal.value, **({"message": problem} if problem else {})}
+        self.repo.record_fields(
+            rendicion.id,
+            {"error_message": problem},
+            kind="consulta_fallida" if problem else "consulta_recuperada",
+            detail=detail,
+        )
+
     def submit_ready(self, report: PipelineReport) -> None:
-        """Submit every rendición in ``lista`` to Colmena."""
-        for rendicion in self.repo.list_rendiciones(Status.LISTA):
+        """Submit every rendición in ``lista`` to Colmena, unless its monto is unconfirmed."""
+        for listed in self.repo.list_rendiciones(Status.LISTA):
+            # Sending the previous one takes a while: this one may have been edited meanwhile.
+            try:
+                rendicion = self.repo.get_rendicion(listed.id)
+            except NotFoundError:
+                continue
+            if amount_needs_confirmation(rendicion):
+                report.unconfirmed.append(rendicion.id)
+                logger.warning("rendicion %d not sent: amount not confirmed", rendicion.id)
+                continue
+            if rendicion.status != Status.LISTA:
+                logger.info("rendicion %d not sent: no longer lista", rendicion.id)
+                continue
             if self._skip(report, Portal.COLMENA, rendicion.id):
                 continue
             try:
@@ -330,8 +404,10 @@ class Pipeline:
                 continue
             if self._skip(report, Portal.COLMENA, rendicion.id):
                 continue
+            status = self._check_status(report, Portal.COLMENA, self.colmena, rendicion, request_id)
+            if status is None:
+                continue
             try:
-                status = self.colmena.check_status(request_id)
                 if status.state == PortalState.PENDING:
                     report.pending.append(rendicion.id)
                     continue
@@ -344,7 +420,7 @@ class Pipeline:
                 if not _has_comprobantes(rendicion):
                     self._attach_bonificacion(rendicion.id, request_id)
             except Exception as exc:
-                self._handle(report, Portal.COLMENA, rendicion.id, "Consulta a Colmena", exc)
+                self._handle(report, Portal.COLMENA, rendicion.id, "Resultado de Colmena", exc)
 
     def _record(
         self, rendicion_id: int, portal: Portal, outcome: Outcome, status: StatusResult
@@ -412,8 +488,10 @@ class Pipeline:
                 continue
             if self._skip(report, Portal.CHUBB, rendicion.id):
                 continue
+            status = self._check_status(report, Portal.CHUBB, self.chubb, rendicion, request_id)
+            if status is None:
+                continue
             try:
-                status = self.chubb.check_status(request_id)
                 if status.state == PortalState.PENDING:
                     report.pending.append(rendicion.id)
                 elif status.state == PortalState.REJECTED:
@@ -423,7 +501,7 @@ class Pipeline:
                     self._record(rendicion.id, Portal.CHUBB, Outcome.APPROVED, status)
                     report.chubb_approved.append(rendicion.id)
             except Exception as exc:
-                self._handle(report, Portal.CHUBB, rendicion.id, "Consulta a Chubb", exc)
+                self._handle(report, Portal.CHUBB, rendicion.id, "Resultado de Chubb", exc)
         self.fetch_chubb_liquidaciones(report)
 
     def fetch_chubb_liquidaciones(self, report: PipelineReport) -> None:
@@ -475,7 +553,23 @@ class Pipeline:
 
     # ------------------------------------------------------------------ bank checks
 
-    def _bank_credits(self, since: date) -> list[BankMovement] | None:
+    def _earliest_abono(self) -> date:
+        """Earliest date an unconfirmed transfer of any abono node could have arrived.
+
+        Counts requests still undecided: they may be approved after the cartola was read.
+        """
+        rendiciones = self.repo.list_rendiciones()
+        dates = [utcnow().date()]
+        for node in (ACCOUNTS[key] for key in self.workflow.accounts):
+            if node.insurer is None:
+                continue
+            for rendicion in rendiciones:
+                submitted = ACCOUNTS[node.insurer].submitted_at(rendicion)
+                if submitted is not None and node.state_of(rendicion) != NodeState.APROBADA:
+                    dates.append(submitted.date())
+        return min(dates)
+
+    def _bank_credits(self) -> list[BankMovement] | None:
         """Every wanted abono in the cartola, read once per run (None when unavailable)."""
         if self._bank_cache is not None or self._bank_failed:
             return self._bank_cache
@@ -485,7 +579,7 @@ class Pipeline:
         settings = self.bank_settings
         try:
             self._bank_cache = self.bank.credits(
-                since, lambda d: settings.insurer_of(d) is not None
+                self._earliest_abono(), lambda d: settings.insurer_of(d) is not None
             )
         except Exception:
             self._bank_failed = True
@@ -516,9 +610,8 @@ class Pipeline:
             excedentes[rendicion.id] = monto - (approved_monto(insurer, rendicion) or 0)
         if not waiting:
             return
-        since = min(e.earliest for e, _ in waiting.values())
         try:
-            movements = self._bank_credits(since)
+            movements = self._bank_credits()
         except Exception as exc:
             message = str(exc) if isinstance(exc, BankError) else type(exc).__name__
             if message not in report.bank_errors:

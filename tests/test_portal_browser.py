@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import stat
 from collections.abc import Callable, Iterator
 from datetime import date, datetime
@@ -15,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Error as PlaywrightError
 
 from conftest import fixture_text, render_pdf
 from portal_server import PortalServer
@@ -31,7 +29,7 @@ from rendiciones.automation.browser.chubb import ChubbBrowserClient
 from rendiciones.automation.browser.colmena import ColmenaBrowserClient
 from rendiciones.automation.browser.login import wait_for_login
 from rendiciones.automation.browser.selectors import ChubbUrls, ColmenaUrls
-from rendiciones.automation.browser.session import BrowserOptions, BrowserSession
+from rendiciones.automation.browser.session import BrowserSession
 from rendiciones.automation.fake import FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
@@ -50,28 +48,6 @@ def portals() -> Iterator[PortalServer]:
     """Fake portals on a random local port."""
     with PortalServer() as server:
         yield server
-
-
-@pytest.fixture
-def session(tmp_path: Path) -> Iterator[BrowserSession]:
-    """Headless bundled Chromium restricted to 127.0.0.1, with a throwaway profile."""
-    options = BrowserOptions(
-        profile_dir=tmp_path / "profile",
-        headless=True,
-        channel=None,
-        allowed_hosts=frozenset({"127.0.0.1"}),
-        default_timeout_ms=10_000,
-    )
-    browser = BrowserSession(options)
-    try:
-        _ = browser.context
-    except PlaywrightError as exc:  # pragma: no cover - depends on the machine
-        reason = f"Chromium de Playwright no disponible: {type(exc).__name__}"
-        if os.environ.get("CI"):  # CI installs Chromium, so a skip there hides real failures
-            pytest.fail(reason)
-        pytest.skip(reason)
-    yield browser
-    browser.close()
 
 
 @pytest.fixture

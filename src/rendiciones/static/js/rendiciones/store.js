@@ -6,6 +6,9 @@ export const EDITABLE = new Set(["borrador", "lista"]);
 // Grouping scores: 0.95 folio, 0.85 RUT+fecha, 0.75 carpeta, 0.7 orden↔boleta same day, 0.6 otherwise.
 export const LOW_GROUPING = 0.7;
 export const LOW_DOC = 0.7;
+/** Why the monto needs a person to confirm it. */
+export const amountWarning = (r) => (r.monto_no_coincide
+  ? "El monto escrito no coincide con las boletas" : "El monto puede sumar más de una boleta");
 
 export const state = {
   items: [],
@@ -86,15 +89,22 @@ export function missingFields(r) {
   ].filter(Boolean);
 }
 
+const SENT = new Set(["colmena_enviada", "chubb_enviada"]);
+
 /** Why a rendición cannot move forward, most important first. The panel's checklist also covers the ``checked``. */
 export function blockers(r) {
   const out = [];
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
+  if (SENT.has(r.status) && r.error_message) {
+    const reason = r.error_message.replace(/\.$/, "");
+    out.push({ level: "warn", text: `No se pudo consultar el estado: ${reason}. Sigue enviada y se consulta de nuevo en la próxima pasada; no la envíes otra vez.` });
+  }
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
+  if (r.monto_por_confirmar) out.push({ level: "amount", text: amountWarning(r) });
   if (r.status === "borrador") {
     for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}`, checked: true });
-    if (r.grouping_confidence < LOW_GROUPING) {
+    if (lowGrouping(r) && !r.monto_por_confirmar) {
       out.push({ level: "warn", text: `Confianza baja de agrupación (${Math.round(r.grouping_confidence * 100)}%): ${r.grouping_reason}`, target: { kind: "documents" } });
     }
   }
@@ -109,7 +119,6 @@ export function blockers(r) {
   return out;
 }
 
-const SENT = new Set(["colmena_enviada", "chubb_enviada"]);
 const ACTIVE_NODE = new Set(["pendiente", "por_enviar", "en_revision"]);
 
 // Approved and no workflow node (next insurer, abono) still pending or waiting.
@@ -118,8 +127,17 @@ function finished(r) {
   return !(r.progress || []).some((n) => n.in_workflow && ACTIVE_NODE.has(n.state));
 }
 
+/** Whether the grouping deserves a look; confirming the monto already settles it. */
+export const lowGrouping = (r) => r.grouping_confidence < LOW_GROUPING && !r.monto_confirmado;
+
+/** Something to review; once ``lista``, only a monto nobody confirmed. */
+export const needsReview = (r) => (r.status === "lista" ? r.monto_por_confirmar : blockers(r).length > 0);
+
+/** Something to review, or a Chubb deadline that is close, over or unknown. */
+export const needsAttention = (r) => needsReview(r) || Boolean(r.chubb_deadline?.needs_attention);
+
 export const VIEWS = [
-  { key: "atencion", label: "Requiere atención", short: "Atención", test: (r) => blockers(r).length > 0 && r.status !== "lista" },
+  { key: "atencion", label: "Requiere atención", short: "Atención", test: needsAttention },
   { key: "borradores", label: "Borradores", short: "Borradores", test: (r) => r.status === "borrador" },
   { key: "listas", label: "Listas para enviar", short: "Listas", test: (r) => r.status === "lista" },
   { key: "curso", label: "En curso", short: "En curso", test: (r) => SENT.has(r.status) || (r.status.endsWith("_aprobada") && !finished(r)) },
@@ -146,6 +164,7 @@ export const SORTS = [
   { key: "id-desc", label: "N° (más nuevo)" },
   { key: "id-asc", label: "N° (más antiguo)" },
   { key: "estado-asc", label: "Estado" },
+  { key: "plazo-asc", label: "Plazo para Chubb" },
 ];
 export const DEFAULT_SORT = "fecha-desc";
 
@@ -183,6 +202,14 @@ export function matchesFacets(r, q = state.query) {
 const STATUS_ORDER = ["error", "colmena_rechazada", "chubb_rechazada", "borrador", "lista", "colmena_enviada",
   "colmena_aprobada", "chubb_enviada", "chubb_aprobada"];
 
+/** Closest deadline first; then the unknown ones, the expired ones and those without one. */
+function deadlineOrder(r) {
+  const d = r.chubb_deadline;
+  if (!d) return Infinity;
+  if (d.state === "vencido") return 2e6 - d.days_left;
+  return d.days_left ?? 1e6;
+}
+
 export function sortItems(items, orden = state.query.orden || DEFAULT_SORT) {
   const [key, dir] = orden.split("-");
   const sign = dir === "asc" ? 1 : -1;
@@ -191,6 +218,7 @@ export function sortItems(items, orden = state.query.orden || DEFAULT_SORT) {
     monto: (r) => r.monto ?? -1,
     id: (r) => r.id,
     estado: (r) => STATUS_ORDER.indexOf(r.status),
+    plazo: deadlineOrder,
   }[key] || ((r) => r.id);
   return [...items].sort((a, b) => {
     const va = value(a);

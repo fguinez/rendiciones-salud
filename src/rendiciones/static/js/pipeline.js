@@ -5,12 +5,13 @@ import { confirmDialog, toast } from "./feedback.js";
 import { pendingComparisons, refresh, state, subscribe } from "./rendiciones/store.js";
 
 const REPORT_LABELS = [
+  ["unconfirmed", "sin enviar por monto sin confirmar"],
   ["colmena_submitted", "enviada(s) a Colmena"], ["colmena_approved", "aprobada(s) por Colmena"],
   ["colmena_rejected", "rechazada(s) por Colmena"], ["chubb_submitted", "enviada(s) a Chubb"],
   ["chubb_approved", "aprobada(s) por Chubb"], ["chubb_rejected", "rechazada(s) por Chubb"],
   ["chubb_liquidaciones", "liquidación(es) de Chubb adjuntada(s)"],
   ["pending", "aún en revisión"], ["dry_run", "probada(s) sin enviar"],
-  ["errors", "con error"], ["skipped", "omitida(s)"],
+  ["poll_errors", "sin poder consultar su estado"], ["errors", "con error"], ["skipped", "omitida(s)"],
   ["abonos_confirmed", "abono(s) confirmado(s) en el banco"],
   ["uncompared", "sin enviar por comparar"], ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
 ];
@@ -47,11 +48,12 @@ export function renderRoute() {
 
 function queueCounts() {
   const counts = {};
-  for (const key of shared.workflow.stages.flat()) counts[key] = { por_enviar: 0, en_revision: 0 };
+  for (const key of shared.workflow.stages.flat()) counts[key] = { por_enviar: 0, por_confirmar: 0, en_revision: 0 };
   for (const r of state.items) {
     for (const n of r.progress || []) {
-      if (!counts[n.account]) counts[n.account] = { por_enviar: 0, en_revision: 0 };
-      if (n.state in counts[n.account]) counts[n.account][n.state] += 1;
+      if (!counts[n.account]) counts[n.account] = { por_enviar: 0, por_confirmar: 0, en_revision: 0 };
+      const key = n.state === "por_enviar" && r.monto_por_confirmar ? "por_confirmar" : n.state;
+      if (key in counts[n.account]) counts[n.account][key] += 1;
     }
   }
   return counts;
@@ -61,12 +63,13 @@ function renderQueue() {
   const counts = queueCounts();
   const flow = shared.workflow.stages.flat();
   const items = Object.entries(counts)
-    .filter(([key, c]) => flow.includes(key) || c.por_enviar || c.en_revision)
+    .filter(([key, c]) => flow.includes(key) || c.por_enviar || c.por_confirmar || c.en_revision)
     .map(([key, c]) => el("div", { class: "queue-item" },
       el("strong", {}, accountLabel(key)),
       ...(key.startsWith("abono_")
         ? [el("span", { class: c.en_revision ? "" : "muted" }, `${c.en_revision} esperando abono`)]
         : [el("span", { class: c.por_enviar ? "queue-hot" : "muted" }, `${c.por_enviar} por enviar`),
+          c.por_confirmar ? el("span", { class: "queue-hot" }, `${c.por_confirmar} con monto por confirmar`) : "",
           el("span", { class: "muted" }, `${c.en_revision} en revisión`)])));
   $("#pipeline-queue").replaceChildren(...items);
 }
@@ -113,6 +116,12 @@ function renderPipeline(data) {
     } else {
       status.textContent = `${what} (${when}): ${describeReport(job.report || {})}.`;
     }
+    const unconfirmed = (job.report && job.report.unconfirmed) || [];
+    if (unconfirmed.length) {
+      warning.append("Sin enviar porque falta confirmar el monto: ",
+        ...unconfirmed.flatMap((id, i) => [i ? ", " : "", el("a", { href: `#rendiciones?r=${id}` }, `#${id}`)]),
+        ". Ábrela y confírmalo: sale en la próxima pasada. ");
+    }
     const bankErrors = (job.report && job.report.bank_errors) || [];
     if (bankErrors.length) {
       warning.append(`No se pudo verificar en el banco: ${bankErrors.join("; ")}. `,
@@ -122,7 +131,14 @@ function renderPipeline(data) {
     if (expired.length) {
       warning.append(`La sesión de ${expired.map(accountLabel).join(" y ")} expiró y no se pudo volver a iniciar. `,
         el("a", { href: "#cuentas" }, "Inicia sesión desde Cuentas"),
-        " y luego usa «Reintentar» en las rendiciones con error.");
+        job.report.errors.length ? " y luego usa «Reintentar» en las rendiciones con error. " : ". ");
+    }
+    const unchecked = (job.report && job.report.poll_errors) || [];
+    if (unchecked.length) {
+      const ids = unchecked.map((id) => `#${id}`).join(", ");
+      warning.append(unchecked.length === 1
+        ? `No se pudo consultar el estado de ${ids}: sigue enviada y se consulta de nuevo en la próxima pasada. No la envíes otra vez.`
+        : `No se pudo consultar el estado de ${ids}: siguen enviadas y se consultan de nuevo en la próxima pasada. No las envíes otra vez.`);
     }
   } else {
     status.textContent = "";
@@ -157,13 +173,16 @@ function uncomparedNote() {
 /** What a real pass would send: rendiciones with an account waiting to receive them. */
 function submitSummary() {
   const counts = queueCounts();
-  const pending = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
+  const waiting = state.items.filter((r) => (r.progress || []).some((n) => n.state === "por_enviar"));
+  const pending = waiting.filter((r) => !r.monto_por_confirmar);
   const total = pending.reduce((acc, r) => acc + (r.monto || 0), 0);
+  const doubtful = waiting.filter((r) => r.monto_por_confirmar).map((r) => `#${r.id}`);
   const lines = shared.workflow.stages.flat()
     .map((key) => el("li", {}, el("strong", {}, accountLabel(key)), `: ${counts[key]?.por_enviar || 0} por enviar`));
   return el("div", {},
     el("p", { class: "dialog-lead" },
       pending.length ? `${plural(pending.length, "rendición", "rendiciones")} por ${fmtMoney(total)}.` : "No hay rendiciones por enviar; solo se consultarán los estados."),
+    doubtful.length ? el("p", {}, `Sin enviar hasta que confirmes su monto: ${doubtful.join(", ")}.`) : null,
     el("ul", { class: "dialog-list" }, lines),
     uncomparedNote(),
     el("p", { class: "muted" }, "Se envía en el orden del flujo: lo de la etapa siguiente sale cuando la anterior lo aprueba. También se consultan los estados."));

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
+from rendiciones.batches import BatchActivity
 from rendiciones.checklist import Item, checklist
 from rendiciones.config import Settings, prepare_data_dir
-from rendiciones.db import Repository
+from rendiciones.db import DuplicateDocumentError, Repository
 from rendiciones.domain import (
     EDITABLE_STATUSES,
     DocRole,
@@ -24,7 +26,7 @@ from rendiciones.domain import (
     TipoPrestacion,
     check_transition,
 )
-from rendiciones.grouping import GroupItem, group_items, summarize
+from rendiciones.grouping import GroupItem, group_items, may_sum_boletas, summarize
 from rendiciones.locking import AutomationLock
 from rendiciones.recognition.base import Classifier, RecognitionInput
 from rendiciones.recognition.order_check import order_file_problem
@@ -39,6 +41,14 @@ class NotEditableError(ValueError):
     """Raised when editing a rendición that already left borrador/lista."""
 
 
+class AmountNotConfirmedError(ValueError):
+    """Raised when a monto that may add up several boletas needs the user's confirmation."""
+
+
+class DateNotConfirmedError(ValueError):
+    """Raised when the fecha being confirmed is no longer the rendición's."""
+
+
 @dataclass
 class FileResult:
     """Outcome of ingesting one uploaded file."""
@@ -47,6 +57,7 @@ class FileResult:
     ok: bool
     document_id: int | None = None
     duplicate: bool = False
+    adopted: bool = False  # duplicate that had no rendición: this batch will group it
     error: str | None = None
     doc_type: str | None = None
     rendicion_id: int | None = None
@@ -86,6 +97,41 @@ def to_item(doc: DocumentView) -> GroupItem:
     )
 
 
+def _payment_ids(rendicion: RendicionView) -> frozenset[int]:
+    return frozenset(d.id for d in rendicion.support_documents if d.extraction.doc_type.is_payment)
+
+
+def amount_confirmed(rendicion: RendicionView) -> bool:
+    """Whether the user typed or confirmed this very monto for these very boletas."""
+    review = rendicion.amount_review
+    if review.document_ids is None:
+        return True
+    return review.confirmed_monto is not None and (
+        (review.confirmed_monto, review.document_ids) == (rendicion.monto, _payment_ids(rendicion))
+    )
+
+
+def amount_differs(rendicion: RendicionView) -> bool:
+    """Whether a typed monto is not what the documents add up to."""
+    items = [to_item(d) for d in rendicion.support_documents]
+    return rendicion.amount_review.typed and rendicion.monto != summarize(items).monto
+
+
+def amount_needs_confirmation(rendicion: RendicionView) -> bool:
+    """Whether nobody checked an unsent monto that is in doubt.
+
+    It may add up several boletas, or it was typed before the boletas changed.
+    """
+    status = rendicion.status
+    if status == Status.ERROR and rendicion.status_before_error is not None:
+        status = rendicion.status_before_error
+    if status not in EDITABLE_STATUSES or amount_confirmed(rendicion):
+        return False
+    return amount_differs(rendicion) or may_sum_boletas(
+        [to_item(d) for d in rendicion.support_documents], rendicion.monto
+    )
+
+
 @dataclass(frozen=True)
 class Comparison:
     """Another rendición with the same orden médica, and whether a person told them apart."""
@@ -112,6 +158,8 @@ class RendicionService:
         self.repo = Repository(settings.db_path)
         self.store = FileStore(settings.files_dir, settings.tmp_dir, settings.max_upload_bytes)
         self.classifier = classifier
+        self.batches = BatchActivity()
+        self._grouping = threading.Lock()
 
     # ------------------------------------------------------------------ ingest
 
@@ -122,7 +170,21 @@ class RendicionService:
         relative_path: str | None,
         batch_id: str | None,
     ) -> FileResult:
-        """Store, recognise and persist one uploaded file (not yet grouped)."""
+        """Store, recognise and persist one uploaded file (not yet grouped).
+
+        A duplicate that never reached a rendición joins this batch, unless the batch it
+        came from is still in use.
+        """
+        with self.batches.track(batch_id):
+            return self._ingest(stream, filename, relative_path, batch_id)
+
+    def _ingest(
+        self,
+        stream: BinaryIO,
+        filename: str,
+        relative_path: str | None,
+        batch_id: str | None,
+    ) -> FileResult:
         name = sanitize_filename(filename or "archivo")
         try:
             folder = sanitize_relative_folder(relative_path)
@@ -131,29 +193,24 @@ class RendicionService:
             return FileResult(name=name, ok=False, error=str(exc))
         existing = self.repo.find_document_by_sha(stored.sha256)
         if existing is not None:
-            logger.info("duplicate upload of document %d", existing.id)
-            return FileResult(
-                name=name,
-                ok=True,
-                document_id=existing.id,
-                duplicate=True,
-                doc_type=existing.extraction.doc_type.value,
-                rendicion_id=existing.rendicion_id,
-            )
+            return self._duplicate(name, existing, batch_id, folder)
         text, method = extract_text(stored.path, stored.mime)
         extraction = self.classifier.classify(
             RecognitionInput(path=stored.path, mime=stored.mime, text=text, folder=folder)
         )
-        doc_id = self.repo.add_document(
-            sha256=stored.sha256,
-            original_name=name,
-            folder=folder,
-            path=stored.path,
-            mime=stored.mime,
-            size=stored.size,
-            extraction=extraction,
-            batch_id=batch_id,
-        )
+        try:
+            doc_id = self.repo.add_document(
+                sha256=stored.sha256,
+                original_name=name,
+                folder=folder,
+                path=stored.path,
+                mime=stored.mime,
+                size=stored.size,
+                extraction=extraction,
+                batch_id=batch_id,
+            )
+        except DuplicateDocumentError as exc:
+            return self._duplicate(name, exc.existing, batch_id, folder)
         logger.info(
             "document %d ingested (method=%s, classifier=%s)", doc_id, method, extraction.classifier
         )
@@ -161,10 +218,43 @@ class RendicionService:
             name=name, ok=True, document_id=doc_id, doc_type=extraction.doc_type.value
         )
 
+    def _duplicate(
+        self, name: str, existing: DocumentView, batch_id: str | None, folder: str
+    ) -> FileResult:
+        """Report an already stored file, adopting it into the batch if it is an orphan."""
+        adopted = self._adopt(existing, batch_id, folder)
+        logger.info("duplicate upload of document %d (adopted=%s)", existing.id, adopted)
+        return FileResult(
+            name=name,
+            ok=True,
+            document_id=existing.id,
+            duplicate=True,
+            adopted=adopted,
+            doc_type=existing.extraction.doc_type.value,
+            rendicion_id=existing.rendicion_id,
+        )
+
+    def _adopt(self, doc: DocumentView, batch_id: str | None, folder: str) -> bool:
+        """Make an ungrouped document part of the batch; True if the batch will group it."""
+        if batch_id is None or doc.rendicion_id is not None:
+            return False
+        if doc.batch_id == batch_id:
+            return True
+        with self.batches.if_idle(doc.batch_id) as idle:
+            return idle and self.repo.adopt_document(doc, batch_id, folder)
+
     # ---------------------------------------------------------------- grouping
 
     def group_pending(self, batch_id: str | None = None) -> GroupingResult:
-        """Group ungrouped documents, possibly joining existing borrador rendiciones."""
+        """Group ungrouped documents, possibly joining existing borrador rendiciones.
+
+        One grouping runs at a time: two reading the same documents would both create
+        rendiciones for them and leave one empty.
+        """
+        with self.batches.track(batch_id), self._grouping:
+            return self._group_pending(batch_id)
+
+    def _group_pending(self, batch_id: str | None) -> GroupingResult:
         pending = self.repo.ungrouped_documents(batch_id)
         result = GroupingResult()
         if not pending:
@@ -201,11 +291,17 @@ class RendicionService:
         return result
 
     def refresh_summary(self, rendicion_id: int) -> None:
-        """Recompute fecha/monto/tipo from documents unless the user edited them."""
+        """Recompute fecha/monto/tipo from documents unless the user edited them.
+
+        Editing only tipo or fecha does not freeze the monto, or it would keep adding up
+        boletas that are no longer there.
+        """
         rendicion = self.repo.get_rendicion(rendicion_id)
-        if rendicion.fields_locked:
-            return
         summary = summarize([to_item(d) for d in rendicion.support_documents])
+        if rendicion.fields_locked:
+            if not rendicion.amount_review.typed:
+                self.repo.update_fields(rendicion_id, {"monto": summary.monto}, lock=False)
+            return
         self.repo.update_fields(
             rendicion_id,
             {
@@ -356,7 +452,10 @@ class RendicionService:
             if monto < 0:
                 raise ValueError("El monto no puede ser negativo")
             values["monto"] = monto
-        self.repo.update_fields(rendicion_id, values, lock=True)
+        seen = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
+        self.repo.update_fields(
+            rendicion_id, values, lock=True, detail=seen if monto is not None else None
+        )
         return self.repo.get_rendicion(rendicion_id)
 
     def recompute(self, rendicion_id: int) -> RendicionView:
@@ -365,6 +464,37 @@ class RendicionService:
         self.repo.unlock_fields(rendicion_id)
         self.refresh_summary(rendicion_id)
         self._demote_if_incomplete(rendicion_id, via="recalculado")
+        return self.repo.get_rendicion(rendicion_id)
+
+    def confirm_amount(self, rendicion_id: int, monto: int) -> RendicionView:
+        """Record that the user checked ``monto``, the one they saw, against the boletas."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.status != Status.ERROR:
+            self._require_editable(rendicion)
+        if rendicion.monto != monto:
+            raise AmountNotConfirmedError(
+                f"El monto de la rendición {rendicion_id} cambió: revísalo y vuelve a confirmarlo"
+            )
+        if amount_needs_confirmation(rendicion):
+            detail = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
+            self.repo.add_event(rendicion_id, "monto_confirmado", detail)
+        return self.repo.get_rendicion(rendicion_id)
+
+    def confirm_date(self, rendicion_id: int, fecha: date) -> RendicionView:
+        """Record that the user checked ``fecha``, the one they saw, against the documents."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.fecha_atencion != fecha:
+            raise DateNotConfirmedError(
+                f"La fecha de la rendición {rendicion_id} cambió: revísala y vuelve a confirmarla"
+            )
+        detail = {
+            "fecha": fecha.isoformat(),
+            "documents": [
+                [doc_id, doc_type, seen.isoformat() if seen else None]
+                for doc_id, doc_type, seen in sorted(rendicion.date_sources, key=lambda s: s[0])
+            ],
+        }
+        self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
         return self.repo.get_rendicion(rendicion_id)
 
     def restore_grouping(self, rendicion_id: int, confidence: float, reason: str) -> RendicionView:
@@ -386,19 +516,31 @@ class RendicionService:
             self._require_editable(self.repo.get_rendicion(doc.rendicion_id))
         if not edit.sent:
             return doc
+        before = self._documents_sum(doc.rendicion_id)
         self.repo.update_document_fields(doc_id, edit)
         if doc.rendicion_id is not None:
-            self.repo.add_event(
-                doc.rendicion_id,
-                "documento_editado",
-                {"document_id": doc_id, "fields": sorted(edit.sent)},
-            )
+            after = self._documents_sum(doc.rendicion_id)
+            detail = {
+                "document_id": doc_id,
+                "fields": sorted(edit.sent),
+                "sum_changed": after is not None and after != before,
+            }
+            self.repo.add_event(doc.rendicion_id, "documento_editado", detail)
             self.refresh_summary(doc.rendicion_id)
             self._demote_if_incomplete(doc.rendicion_id, via="documento_editado")
         return self.repo.get_document(doc_id)
 
+    def _documents_sum(self, rendicion_id: int | None) -> int | None:
+        if rendicion_id is None:
+            return None
+        documents = self.repo.get_rendicion(rendicion_id).support_documents
+        return summarize([to_item(d) for d in documents]).monto
+
     def _demote_if_incomplete(self, rendicion_id: int, *, via: str) -> None:
-        """Send a lista rendición back to borrador when it lost tipo, fecha or monto."""
+        """Send a lista rendición back to borrador when it lost tipo, fecha or monto.
+
+        Also when its monto became one that needs the user's confirmation.
+        """
         rendicion = self.repo.get_rendicion(rendicion_id)
         if rendicion.status != Status.LISTA:
             return
@@ -409,6 +551,13 @@ class RendicionService:
                 Status.BORRADOR,
                 kind="estado",
                 detail={"via": via, "missing": missing},
+            )
+        elif amount_needs_confirmation(rendicion):
+            self.repo.transition(
+                rendicion_id,
+                Status.BORRADOR,
+                kind="estado",
+                detail={"via": via, "monto_por_confirmar": True},
             )
 
     def move_document(self, doc_id: int, target_rendicion_id: int | None) -> RendicionView:
@@ -457,6 +606,7 @@ class RendicionService:
             removed = [d.id for d in moved if d.rendicion_id == source_id]
             if self._after_removal(source_id, removed):
                 result.deleted_rendiciones.append(source_id)
+        self._demote_if_incomplete(target_rendicion_id, via="documento_movido")
         return result
 
     def _after_removal(self, rendicion_id: int, doc_ids: list[int]) -> bool:
@@ -505,7 +655,22 @@ class RendicionService:
         if target == Status.ERROR:
             updates["error_message"] = (error_message or "Error sin detalle")[:500]
         return self.repo.transition(
-            rendicion_id, target, kind="estado", detail={"via": "api"}, updates=updates
+            rendicion_id,
+            target,
+            kind="estado",
+            detail={"via": "api"},
+            updates=updates,
+            guard=self._require_confirmed_amount if target == Status.LISTA else None,
+        )
+
+    def _require_confirmed_amount(self, rendicion: RendicionView) -> None:
+        if not amount_needs_confirmation(rendicion):
+            return
+        differs = amount_differs(rendicion)
+        problem = "no coincide con las boletas" if differs else "puede sumar más de una boleta"
+        raise AmountNotConfirmedError(
+            f"El monto de la rendición {rendicion.id} {problem}: "
+            "confírmalo o corrígelo antes de marcarla como lista"
         )
 
     def attach_file(
@@ -600,4 +765,7 @@ class RendicionService:
             self.repo.add_event(
                 rendicion_id, "documento_adjuntado", {"document_id": doc_id, "role": role.value}
             )
+        if rendicion.status in EDITABLE_STATUSES:
+            self.refresh_summary(rendicion_id)
+            self._demote_if_incomplete(rendicion_id, via="documento_adjuntado")
         return self.repo.get_document(doc_id), before

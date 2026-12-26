@@ -7,6 +7,8 @@ const BOX = "panel-checklist";
 const LABEL = "Qué falta antes de enviar";
 const LIMITS = "La app solo revisa lo que ve aquí. Cada portal hace sus propias revisiones y puede pedir otra cosa.";
 
+const STOPS = new Set(["falta", "bad", "amount"]); // an unconfirmed monto is not sent either
+
 let shown = { id: null, source: null, items: null, error: null }; // source: the data it was asked for
 let goTo = () => {};
 
@@ -42,7 +44,7 @@ function redraw(id) {
 }
 
 function line(r, { level, text, target }) {
-  const tone = level === "falta" || level === "bad" ? "bad" : "warn";
+  const tone = STOPS.has(level) ? "bad" : "warn";
   return el("li", { class: tone }, icon("alert"), target
     ? el("button", { class: "link-button", type: "button", "data-focus-key": `check-${target.document_id ?? ""}-${text}`, onclick: () => goTo(r, target) }, text)
     : el("span", {}, text));
@@ -59,7 +61,7 @@ function content(r) {
   if (!error && !(done || items?.length)) return el("div", { ...attrs, class: "callout" }, el("span", {}, "Revisando qué falta…"));
   // The server already covers some of the blockers of the list.
   const all = [...(items || []), ...blockers(r).filter((b) => !items || !b.checked)];
-  const stops = (i) => i.level === "falta" || i.level === "bad";
+  const stops = (i) => STOPS.has(i.level);
   const onlyChubb = (i) => stops(i) && i.portal === "chubb";
   if (!all.length && !error) {
     return el("div", { ...attrs, class: "callout info" }, icon("search"),

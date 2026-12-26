@@ -16,11 +16,17 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
 3. **Grouping** (`grouping.py`): union-find over documents linked by same folio,
    provider + date, folder and orden↔boleta proximity; each group becomes a rendición in
    `borrador` with a confidence and reason.
-4. The user reviews/edits in the UI and marks it `lista`.
+4. The user reviews/edits in the UI and marks it `lista`. A monto that may add up several boletas
+   (`grouping.may_sum_boletas`) must be confirmed first: `services.set_status` refuses it, and the
+   confirmation lives in the `events` table (`monto_confirmado`, or `editada` when typed) and is
+   void once the boletas change. `submit_ready` skips a `lista` that still needs it (`unconfirmed`).
 5. **Pipeline** (`pipeline.py`, `Pipeline.run_once`): submits `lista` rendiciones to
    Colmena, polls, downloads and attaches the comprobante de bonificación on approval,
    submits to Chubb, polls, fetches Chubb's liquidación, and runs the bank checks. Which
-   accounts run and in what order comes from `workflow.py` (`data/workflow.json`).
+   accounts run and in what order comes from `workflow.py` (`data/workflow.json`). A failed
+   status check leaves the rendición in `*_enviada` with the reason in `error_message` (and in
+   the report's `poll_errors`) until a check works; a failed
+   submission or comprobante download moves it to `error`.
    `record_submission` / `record_result` are the same transitions used by the REST
    report-back endpoints.
 
@@ -72,9 +78,12 @@ continúa).
 | `config.py` | `Settings.from_env` (`RENDICIONES_DATA_DIR`, `RENDICIONES_PORT`), private `data/` setup |
 | `services.py` | Facade used by API and CLI: ingest, group, edit, move, delete, status |
 | `db.py` | `Repository` over SQLite: `rendiciones`, `documents`, `events`, `submission_markers`, `bank_payments` |
+| `batches.py` | In-memory activity per upload batch, so an upload adopts orphans but never takes documents from a batch in use |
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
+| `summary.py` | Yearly summary (pure): splits each monto into Colmena, Chubb, pending and out of pocket, which always add up to it |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
+| `deadlines.py` | Days left to send to Chubb (decided by `check_chubb_date`, as the submission), doubtful dates and the suggested date for Colmena; read-only |
 | `rut.py` | RUT parsing, check digit, formatting |
 | `checklist.py` | Read-only list of what a borrador or lista lacks before each portal |
 | `sharing.py` | Comparison of two rendiciones that share an orden médica |
@@ -83,7 +92,7 @@ continúa).
 | `automation/fake.py` | `FakeColmenaClient`, `FakeChubbClient`: in-memory, approve everything, ids like `COLMENA-00001` |
 | `automation/browser/` | Playwright clients: `colmena.py`, `chubb.py`; `selectors.py` (all URLs and selectors), `mappings.py` (pure prestación tables and parsers), `session.py` (persistent profile), `files.py` (size limits, recompression), `login.py`, `autologin.py` |
 | `bank/` | `bancochile.py` (read-only Playwright client), `cartola.py` (payload parsing), `matching.py` (glosa + exact-sum matching), `expected.py` (expected transfer per insurer), `settings.py` (`data/bank.json`), `fake.py` (`FakeBankClient`, `PayingFakeBank` for demos) |
-| `static/` | UI: `index.html`, `styles.css`, ES modules without a build step in `js/` (`core.js`, `feedback.js`, `flow.js`, `flujo.js`, `pipeline.js`, `cuentas.js`, `rendiciones/*.js`) |
+| `static/` | UI: `index.html`, `styles.css`, ES modules without a build step in `js/` (`core.js`, `feedback.js`, `flow.js`, `flujo.js`, `pipeline.js`, `resumen.js`, `cuentas.js`, `rendiciones/*.js`) |
 
 When a portal changes its markup, edits should land in `automation/browser/selectors.py`
 and, for vocabulary, `mappings.py`.

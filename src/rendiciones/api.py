@@ -12,13 +12,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
+from rendiciones import deadlines
 from rendiciones.accounts import (
     STATE_FILE,
     AccountService,
@@ -57,8 +58,17 @@ from rendiciones.runner import (
     clients_factory,
 )
 from rendiciones.rut import normalize as normalize_rut
-from rendiciones.services import NotEditableError, RendicionService
+from rendiciones.services import (
+    AmountNotConfirmedError,
+    DateNotConfirmedError,
+    NotEditableError,
+    RendicionService,
+    amount_confirmed,
+    amount_differs,
+    amount_needs_confirmation,
+)
 from rendiciones.storage import UploadError
+from rendiciones.summary import MIN_YEAR, yearly_summary
 from rendiciones.workflow import (
     ACCOUNTS,
     Workflow,
@@ -101,6 +111,18 @@ class MoveRequest(BaseModel):
     """Target rendición for a document (null = new rendición)."""
 
     rendicion_id: int | None = None
+
+
+class ConfirmAmountPayload(BaseModel):
+    """Monto the user saw and confirmed."""
+
+    monto: int = Field(ge=0)
+
+
+class ConfirmDatePayload(BaseModel):
+    """Fecha de atención the user saw and confirmed."""
+
+    fecha_atencion: date
 
 
 class RestoreGroupingPayload(BaseModel):
@@ -237,8 +259,11 @@ def document_json(doc: DocumentView) -> dict[str, Any]:
     }
 
 
-def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
-    """Serialize a rendición with its documents and per-account progress."""
+def rendicion_json(
+    r: RendicionView, workflow: Workflow, colmena_wait: int | None = None
+) -> dict[str, Any]:
+    """Serialize a rendición with its documents, per-account progress and Chubb deadline."""
+    deadline = deadlines.chubb_deadline(r, workflow, deadlines.local_today(), colmena_wait)
 
     def iso(value: Any) -> Any:
         return value.isoformat() if value is not None else None
@@ -251,6 +276,9 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "monto": r.monto,
         "grouping_confidence": r.grouping_confidence,
         "grouping_reason": r.grouping_reason,
+        "monto_por_confirmar": amount_needs_confirmation(r),
+        "monto_no_coincide": amount_differs(r),
+        "monto_confirmado": amount_confirmed(r) and not r.amount_review.typed,
         "fields_locked": r.fields_locked,
         "error_message": r.error_message,
         "status_before_error": r.status_before_error.value if r.status_before_error else None,
@@ -269,6 +297,7 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "chubb_resolved_at": iso(r.chubb_resolved_at),
         "documents": [document_json(d) for d in r.documents],
         "progress": progress(r, workflow),
+        "chubb_deadline": deadline.as_json() if deadline else None,
     }
 
 
@@ -362,8 +391,11 @@ def create_app(
         service, lock, portal_clients or clients_factory(), workflows, bank=bank
     )
 
+    def colmena_wait() -> int | None:
+        return deadlines.usual_colmena_wait(service.repo.colmena_waits())
+
     def view(r: RendicionView) -> dict[str, Any]:
-        return rendicion_json(r, workflows.read())
+        return rendicion_json(r, workflows.read(), colmena_wait())
 
     def workflow_json(workflow: Workflow) -> dict[str, Any]:
         return {
@@ -402,6 +434,11 @@ def create_app(
     @app.exception_handler(UploadError)
     async def _upload_error(_: Request, exc: UploadError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(AmountNotConfirmedError)
+    @app.exception_handler(DateNotConfirmedError)
+    async def _not_confirmed(_: Request, exc: ValueError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(CredentialStoreError)
     async def _keychain_error(_: Request, exc: CredentialStoreError) -> JSONResponse:
@@ -460,8 +497,8 @@ def create_app(
     @app.get("/api/rendiciones")
     def list_rendiciones(status: Status | None = None) -> list[dict[str, Any]]:
         """List rendiciones, optionally filtered by status."""
-        workflow = workflows.read()
-        return [rendicion_json(r, workflow) for r in service.repo.list_rendiciones(status)]
+        workflow, wait = workflows.read(), colmena_wait()
+        return [rendicion_json(r, workflow, wait) for r in service.repo.list_rendiciones(status)]
 
     @app.get("/api/rendiciones/{rendicion_id}")
     def get_rendicion(rendicion_id: int) -> dict[str, Any]:
@@ -493,6 +530,16 @@ def create_app(
     def recompute_rendicion(rendicion_id: int) -> dict[str, Any]:
         """Discard manual tipo/fecha/monto and recompute them from the documents."""
         return view(service.recompute(rendicion_id))
+
+    @app.post("/api/rendiciones/{rendicion_id}/confirm-amount")
+    def confirm_amount(rendicion_id: int, payload: ConfirmAmountPayload) -> dict[str, Any]:
+        """Confirm a monto that may add up several boletas, needed to mark it ``lista``."""
+        return view(service.confirm_amount(rendicion_id, payload.monto))
+
+    @app.post("/api/rendiciones/{rendicion_id}/confirm-date")
+    def confirm_date(rendicion_id: int, payload: ConfirmDatePayload) -> dict[str, Any]:
+        """Confirm a doubtful fecha de atención; only its warning changes."""
+        return view(service.confirm_date(rendicion_id, payload.fecha_atencion))
 
     @app.put("/api/rendiciones/{rendicion_id}/grouping")
     def restore_grouping(rendicion_id: int, payload: RestoreGroupingPayload) -> dict[str, Any]:
@@ -703,6 +750,12 @@ def create_app(
     def reset_workflow() -> dict[str, Any]:
         """Go back to the default workflow (Colmena → Chubb)."""
         return workflow_json(workflows.reset())
+
+    @app.get("/api/summary")
+    def summary(year: Annotated[int | None, Query(ge=MIN_YEAR, le=9999)] = None) -> dict[str, Any]:
+        """What was spent, covered, pending and not covered, by year of the attention date."""
+        rendiciones = service.repo.list_rendiciones()
+        return yearly_summary(rendiciones, workflows.read(), date.today().year, year)
 
     @app.get("/api/meta")
     def meta() -> dict[str, Any]:
