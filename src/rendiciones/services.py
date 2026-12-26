@@ -310,7 +310,10 @@ class RendicionService:
             )
         detail = {
             "fecha": fecha.isoformat(),
-            "document_ids": sorted(d.id for d in rendicion.support_documents),
+            "documents": [
+                [doc_id, doc_type, seen.isoformat() if seen else None]
+                for doc_id, doc_type, seen in sorted(rendicion.date_sources, key=lambda s: s[0])
+            ],
         }
         self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
         return self.repo.get_rendicion(rendicion_id)

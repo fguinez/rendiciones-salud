@@ -19,7 +19,7 @@ from rendiciones.cli import main
 from rendiciones.config import Settings
 from rendiciones.db import Repository
 from rendiciones.deadlines import DeadlineState, chubb_deadline, date_doubt, usual_colmena_wait
-from rendiciones.domain import DocRole, DocType, RendicionView, Status
+from rendiciones.domain import DocRole, DocType, DocumentEdit, RendicionView, Status
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 from rendiciones.workflow import DEFAULT_WORKFLOW, build
@@ -379,10 +379,64 @@ def test_confirming_a_doubtful_date(
     view = service.repo.get_rendicion(1)
     other = replace(view.documents[0], id=99)
     assert date_doubt(replace(view, documents=(*view.documents, other))) is not None
-    fecha = date.fromisoformat(before["fecha_atencion"])
-    later = {"fecha": (fecha + timedelta(days=1)).isoformat()}
-    client.patch("/api/documents/1", json=later)
-    assert service.repo.get_rendicion(1).date_review is None
+
+
+def _doubt(service: RendicionService, rendicion_id: int) -> str | None:
+    return date_doubt(service.repo.get_rendicion(rendicion_id))
+
+
+def test_changing_a_document_type_voids_the_confirmation(
+    service: RendicionService, view: RendicionView
+) -> None:
+    """An older document that turns out to be a boleta brings the doubt back."""
+    assert view.fecha_atencion is not None
+    order = next(d for d in view.documents if not d.extraction.doc_type.is_payment)
+    older = view.fecha_atencion - timedelta(days=30)
+    service.edit(view.id, monto=28000)
+    service.edit_document(order.id, DocumentEdit.build(fecha=older))
+    service.confirm_date(view.id, view.fecha_atencion)
+
+    service.edit_document(order.id, DocumentEdit.build(doc_type=DocType.BOLETA_ELECTRONICA))
+
+    assert _doubt(service, view.id) == "hay una boleta con una fecha anterior"
+
+
+def test_editing_a_document_elsewhere_voids_the_confirmation(
+    service: RendicionService, view: RendicionView
+) -> None:
+    """Moving a boleta out, changing its fecha and moving it back is not what was confirmed."""
+    assert view.fecha_atencion is not None
+    order = next(d for d in view.documents if not d.extraction.doc_type.is_payment)
+    service.edit_document(order.id, DocumentEdit.build(doc_type=DocType.BOLETA_ELECTRONICA))
+    service.edit(view.id, monto=28000)
+    fecha = service.repo.get_rendicion(view.id).fecha_atencion
+    assert fecha is not None
+    service.confirm_date(view.id, fecha)
+    other = service.move_document(order.id, None)
+
+    service.edit_document(order.id, DocumentEdit.build(fecha=fecha - timedelta(days=30)))
+    service.move_document(order.id, view.id)
+
+    assert other.id != view.id
+    assert _doubt(service, view.id) == "hay una boleta con una fecha anterior"
+
+
+def test_moving_a_document_out_and_back_keeps_the_confirmation(
+    service: RendicionService, view: RendicionView
+) -> None:
+    """The confirmation counts again once the documents are the ones it was given for."""
+    assert view.fecha_atencion is not None
+    order = next(d for d in view.documents if not d.extraction.doc_type.is_payment)
+    with service.repo.connect() as conn:
+        conn.execute("UPDATE documents SET confidence = 0.5")
+    service.confirm_date(view.id, view.fecha_atencion)
+
+    service.move_document(order.id, None)
+    apart = _doubt(service, view.id)
+    service.move_document(order.id, view.id)
+
+    assert apart == "se leyó con dudas"
+    assert _doubt(service, view.id) is None
 
 
 def test_api_uses_the_usual_wait(
