@@ -834,6 +834,7 @@ class Repository:
     def earlier_requests(self, portal: str, rendicion: RendicionView) -> list[EarlierRequest]:
         """Requests of the rendición or with any of its documents, its own latest first.
 
+        Those of a rendición it shares an orden médica with count even if they went without it.
         One linked only by a confirmed orden médica names the rendiciones a person still has to
         compare in ``to_compare``, and is left out once they said that the expenses are different.
         """
@@ -843,13 +844,16 @@ class Repository:
                 "SELECT s.rendicion_id, s.request_id, r.id IS NOT NULL AS alive "
                 "FROM submitted_documents s LEFT JOIN rendiciones r ON r.id = s.rendicion_id "
                 "WHERE s.portal = ? AND (s.rendicion_id = ? "
-                "OR s.sha256 IN (SELECT value FROM json_each(?))) "
+                "OR s.sha256 IN (SELECT value FROM json_each(?)) OR s.rendicion_id IN ("
+                "SELECT theirs.rendicion_id FROM shared_documents ours "
+                "JOIN shared_documents theirs USING (document_id) WHERE ours.rendicion_id = ?)) "
                 "GROUP BY s.rendicion_id, s.request_id "
                 "ORDER BY s.rendicion_id != ?, MAX(s.rowid) DESC",
                 (
                     portal,
                     rendicion.id,
                     json.dumps([d.sha256 for d in rendicion.documents]),
+                    rendicion.id,
                     rendicion.id,
                 ),
             ).fetchall()
