@@ -13,7 +13,14 @@ from pytest_mock import MockerFixture
 from conftest import render_pdf
 from rendiciones.automation.base import SubmissionResult
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
-from rendiciones.domain import DocRole, DocumentEdit, RendicionView, Status, TipoPrestacion
+from rendiciones.domain import (
+    DocRole,
+    DocType,
+    DocumentEdit,
+    RendicionView,
+    Status,
+    TipoPrestacion,
+)
 from rendiciones.pipeline import Pipeline
 from rendiciones.services import (
     AmountNotConfirmedError,
@@ -340,14 +347,20 @@ def test_recomputing_an_amount_typed_before_the_upgrade_asks(
     ("edit", "asks"),
     [
         (DocumentEdit(monto=40000, sent=frozenset({"monto"})), True),
+        (
+            DocumentEdit(doc_type=DocType.OTRO, monto=40000, sent=frozenset({"doc_type", "monto"})),
+            True,
+        ),
         (DocumentEdit(folio="4501", sent=frozenset({"folio"})), False),
     ],
-    ids=["another monto", "same sum"],
+    ids=["another monto", "no longer a boleta", "same sum"],
 )
 def test_typed_amount_asks_again_when_a_boleta_is_corrected(
     service: RendicionService, doubtful: int, edit: DocumentEdit, asks: bool
 ) -> None:
     """Correcting a boleta voids the typed monto only when it changes what they add up to."""
+    if edit.doc_type is not None:
+        service.delete_document(service.repo.get_rendicion(doubtful).documents[1].id)
     service.edit(doubtful, monto=56000)
     service.set_status(doubtful, Status.LISTA)
 
