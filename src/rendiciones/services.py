@@ -25,6 +25,7 @@ from rendiciones.domain import (
     check_transition,
 )
 from rendiciones.grouping import GroupItem, group_items, summarize
+from rendiciones.locking import AutomationLock
 from rendiciones.recognition.base import Classifier, RecognitionInput
 from rendiciones.recognition.order_check import order_file_problem
 from rendiciones.recognition.text import extract_text, pdf_pages
@@ -276,7 +277,16 @@ class RendicionService:
         if rendicion.status not in EDITABLE_STATUSES:
             return []
         tmp_dir, today = self.settings.tmp_dir, date.today()
-        return checklist(self.repo, rendicion, tmp_dir, today, chubb=chubb, files=files)
+        lock = AutomationLock.for_data_dir(self.settings.data_dir)
+        return checklist(
+            self.repo,
+            rendicion,
+            tmp_dir,
+            today,
+            chubb=chubb,
+            files=files,
+            sending=lambda: lock.holder() is not None,
+        )
 
     def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
         """Rendiciones to compare with this one before sending it, as they share an order."""
