@@ -25,7 +25,7 @@ CLI: `uv run rendiciones --help`.
 | `make monitor` | `make run` every hour |
 | `make login PORTAL=chubb` | Headed login window (`colmena`, `chubb`) |
 | `make accounts` | List / `ARGS="set colmena"` / `ARGS="delete chubb"` Keychain accounts |
-| `make status` · `make list` | Counts per status / listing (`ARGS="--status lista"`) |
+| `make status` · `make list` | Counts per status and Chubb deadlines / listing (`ARGS="--status lista"`) |
 | `make bank-check` | Lists insurer transfers in the real cartola (read-only, no DB writes) |
 
 `uv run rendiciones run-pipeline --clients fake` runs a demo pass from the console.

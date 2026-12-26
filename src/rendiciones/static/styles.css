@@ -348,6 +348,13 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .issue.bad { color: var(--bad); }
 .issue.amount { color: var(--text); background: var(--warn-soft); padding: 0 6px; border-radius: 4px; }
 .issue.amount .icon { color: var(--warn); }
+.c-deadline { display: inline-flex; gap: 4px; align-items: flex-start; justify-self: start; max-width: 100%; font-size: 0.8rem;
+  color: var(--text-2); }
+.c-deadline .icon { width: 13px; height: 13px; margin-top: 2px; }
+.c-deadline:not(.vigente) { color: var(--text); font-weight: 500; padding: 0 6px; border-radius: 4px; background: var(--warn-soft); }
+.c-deadline.vencido { background: var(--bad-soft); }
+.c-deadline:not(.vigente) .icon, .callout.deadline:not(.vigente) .icon { color: var(--warn); }
+.c-deadline.vencido .icon, .callout.deadline.vencido .icon { color: var(--bad); }
 .issue.reason { flex: 0 1 auto; min-width: 0; }
 .issue.reason > span { overflow: hidden; text-overflow: ellipsis; }
 @container list (max-width: 520px) {
@@ -461,6 +468,13 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .callout.amount p { margin: 0; }
 .callout.amount .callout-title { display: flex; gap: 6px; align-items: center; }
 .callout.amount .button { justify-self: start; }
+.callout.deadline { display: grid; gap: 6px; }
+.callout.deadline:not(.vigente) { background: var(--warn-soft); border: 1px solid var(--warn); }
+.callout.deadline.vencido { background: var(--bad-soft); border-color: var(--bad); }
+.callout.deadline p { margin: 0; }
+.callout.deadline .callout-title { display: flex; gap: 6px; align-items: center; }
+.callout.deadline .button { justify-self: start; }
+.callout.deadline .small-print { color: var(--text-2); }
 .callout ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .callout li { display: flex; gap: 6px; align-items: flex-start; }
 .callout li .icon { width: 14px; height: 14px; margin-top: 2px; }

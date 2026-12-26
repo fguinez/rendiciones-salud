@@ -219,6 +219,22 @@ class AmountReview:
     document_ids: frozenset[int] | None = frozenset()  # None: typed before they were recorded
 
 
+DateSource = tuple[int, str, date | None]  # document id, type and fecha
+
+
+@dataclass(frozen=True)
+class DateReview:
+    """What the user decided about the fecha de atención.
+
+    ``typed`` tells a fecha set by hand from one that stayed behind when the documents changed.
+    A confirmation keeps what the documents said at that moment.
+    """
+
+    typed: bool = False
+    confirmed: date | None = None
+    documents: frozenset[DateSource] = frozenset()
+
+
 @dataclass(frozen=True)
 class RendicionView:
     """Read model of a rendición handed to portal clients and the API."""
@@ -249,6 +265,14 @@ class RendicionView:
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
     amount_review: AmountReview = AmountReview()
+    date_review: DateReview = DateReview()
+
+    @property
+    def date_sources(self) -> frozenset[DateSource]:
+        """What the fecha de atención depends on, to tell whether a confirmation still counts."""
+        return frozenset(
+            (d.id, d.extraction.doc_type.value, d.extraction.fecha) for d in self.support_documents
+        )
 
     @property
     def support_documents(self) -> tuple[DocumentView, ...]:

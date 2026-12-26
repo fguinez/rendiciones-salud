@@ -207,6 +207,29 @@ cualquier estado → error → (estado anterior | borrador)
 Cada cambio queda en el historial (`events`), junto con los N° de solicitud, resultados,
 montos bonificados/reembolsados y el comprobante de bonificación adjunto.
 
+## Plazo para Chubb
+
+La app solo envía a Chubb atenciones de hasta 60 días: el día 60 todavía sale y el 61 ya no. Es
+una regla de la app, no un plazo informado por la aseguradora; confírmalo en tu póliza. Mientras
+Chubb esté en el **Flujo** y la rendición no se le haya enviado, la lista y el panel muestran
+cuántos días quedan junto a la **fecha de atención**, contados con el día local del computador y
+con la misma revisión que se hace antes de enviar.
+
+- Pasan a **Requiere atención** las que tienen 10 días o menos, las vencidas y las que no tienen
+  fecha o la tienen en el futuro. La vista se puede ordenar por **Plazo para Chubb**.
+- Dice **fecha dudosa** si alguna boleta se reconoció con poca confianza o no tiene fecha, si hay
+  otra boleta con una fecha anterior, si la fecha no viene de una boleta o si quedó distinta a la
+  de los documentos sin que la hayas escrito tú. Se corrige o se confirma en el panel; la confirmación deja de valer si cambian la fecha o los documentos. La
+  confianza mide el documento completo, así que una fecha mal leída puede pasar sin aviso:
+  compárala siempre con la boleta.
+- Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena a más
+  tardar el…**,
+  según los días en que aprobó 8 de cada 10 (de las últimas 20). La demora se cuenta hasta que
+  la app vio la aprobación. Si faltan 3 días o menos para esa fecha, también requiere atención.
+- Si vuelve a **borrador** después de haberse enviado a Chubb, el plazo reaparece y avisa que ya
+  tiene una solicitud allí.
+- `rendiciones status` muestra los mismos plazos, del más próximo al más lejano.
+
 ## Automatización de portales
 
 `rendiciones.automation.base` define los protocolos:
@@ -242,6 +265,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | PATCH/DELETE | `/api/rendiciones/{id}` | editar / eliminar (solo borrador o lista) |
 | POST | `/api/rendiciones/{id}/recompute` | descartar valores manuales y recalcular desde los documentos |
 | POST | `/api/rendiciones/{id}/confirm-amount` | `{"monto"}` confirma un monto que puede sumar más de una boleta (`monto_por_confirmar`); sin eso, pasar a `lista` responde 409 |
+| POST | `/api/rendiciones/{id}/confirm-date` | `{"fecha_atencion"}` confirma una fecha dudosa (`chubb_deadline.date_doubt`); no cambia lo que se envía |
 | PUT | `/api/rendiciones/{id}/grouping` | `{"confidence", "reason"}` (restaurar agrupación al deshacer) |
 | POST | `/api/uploads` | multipart `files[]`, `paths[]`, `batch_id`, `group` |
 | POST | `/api/batches/{batch_id}/group` | agrupar un lote subido con `group=false` |
@@ -270,6 +294,7 @@ src/rendiciones/
   domain.py        tipos de documento, prestaciones, estados y transiciones
   db.py            SQLite (consultas parametrizadas), historial de eventos
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
+  deadlines.py     días que quedan para enviar a Chubb y fecha sugerida para Colmena
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional

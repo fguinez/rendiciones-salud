@@ -18,6 +18,12 @@ export function initRendiciones() {
   window.addEventListener("focus", () => {
     if (!$("#view-rendiciones").hidden && !hasDrafts()) refresh();
   });
+  let day = new Date().toDateString();
+  setInterval(() => { // the days left change at midnight
+    if (day === new Date().toDateString() || $("#view-rendiciones").hidden || hasDrafts()) return;
+    day = new Date().toDateString();
+    refresh();
+  }, 60_000);
   renderList(); // loading skeleton until the first fetch lands
 }
 

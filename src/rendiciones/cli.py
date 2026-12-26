@@ -6,10 +6,14 @@ import argparse
 import json
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from rendiciones.config import DEFAULT_HOST, Settings, configure_logging
 from rendiciones.domain import Status
 from rendiciones.recognition import build_classifier
+
+if TYPE_CHECKING:
+    from rendiciones.db import Repository
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -237,14 +241,48 @@ def cmd_clear_marker(args: argparse.Namespace) -> int:
 
 
 def cmd_status(_: argparse.Namespace) -> int:
-    """Print the number of rendiciones per status."""
+    """Print the number of rendiciones per status and the deadlines for Chubb."""
     from rendiciones.services import RendicionService
 
-    service = RendicionService(Settings.from_env(), build_classifier("rules"))
+    settings = Settings.from_env()
+    service = RendicionService(settings, build_classifier("rules"))
     counts = service.repo.count_by_status()
     for status in Status:
         print(f"{status.value:<18} {counts.get(status.value, 0)}")
+    _print_chubb_deadlines(settings, service.repo)
     return 0
+
+
+def _print_chubb_deadlines(settings: Settings, repo: Repository) -> None:
+    """One line per rendición not yet sent to Chubb, closest deadline first."""
+    from rendiciones import deadlines
+    from rendiciones.workflow import WorkflowStore
+
+    workflow = WorkflowStore.for_data_dir(settings.data_dir).read()
+    wait = deadlines.usual_colmena_wait(repo.colmena_waits())
+    today = deadlines.local_today()
+    found = [
+        (r.id, deadline)
+        for r in repo.list_rendiciones()
+        if (deadline := deadlines.chubb_deadline(r, workflow, today, wait)) is not None
+    ]
+    if not found:
+        return
+    days = deadlines.CHUBB_MAX_AGE_DAYS
+    print(f"\nPlazo para Chubb (la app solo envía atenciones de hasta {days} días):")
+    for rendicion_id, deadline in sorted(found, key=lambda item: (item[1].sort_key, item[0])):
+        parts = [deadline.label]
+        if deadline.fecha_atencion:
+            parts.append(f"atención {deadline.fecha_atencion.isoformat()}")
+        if deadline.date_doubt:
+            parts.append(f"fecha dudosa: {deadline.date_doubt}")
+        if deadline.colmena_late:
+            parts.append("con lo que suele demorar Colmena, puede no alcanzar")
+        elif deadline.colmena_by:
+            parts.append(f"enviar a Colmena a más tardar el {deadline.colmena_by.isoformat()}")
+        if deadline.already_at_chubb:
+            parts.append("ya tiene una solicitud en Chubb")
+        print(f"#{rendicion_id:<4} " + " · ".join(parts))
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -327,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     clear.add_argument("portal", choices=["colmena", "chubb"])
     clear.set_defaults(func=cmd_clear_marker)
 
-    status = sub.add_parser("status", help="Resumen por estado")
+    status = sub.add_parser("status", help="Resumen por estado y plazos para Chubb")
     status.set_defaults(func=cmd_status)
 
     lst = sub.add_parser("list", help="Listar rendiciones")

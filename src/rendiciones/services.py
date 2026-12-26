@@ -36,6 +36,10 @@ class AmountNotConfirmedError(ValueError):
     """Raised when a monto that may add up several boletas needs the user's confirmation."""
 
 
+class DateNotConfirmedError(ValueError):
+    """Raised when the fecha being confirmed is no longer the rendición's."""
+
+
 @dataclass
 class FileResult:
     """Outcome of ingesting one uploaded file."""
@@ -295,6 +299,23 @@ class RendicionService:
         if amount_needs_confirmation(rendicion):
             detail = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
             self.repo.add_event(rendicion_id, "monto_confirmado", detail)
+        return self.repo.get_rendicion(rendicion_id)
+
+    def confirm_date(self, rendicion_id: int, fecha: date) -> RendicionView:
+        """Record that the user checked ``fecha``, the one they saw, against the documents."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.fecha_atencion != fecha:
+            raise DateNotConfirmedError(
+                f"La fecha de la rendición {rendicion_id} cambió: revísala y vuelve a confirmarla"
+            )
+        detail = {
+            "fecha": fecha.isoformat(),
+            "documents": [
+                [doc_id, doc_type, seen.isoformat() if seen else None]
+                for doc_id, doc_type, seen in sorted(rendicion.date_sources, key=lambda s: s[0])
+            ],
+        }
+        self.repo.add_event(rendicion_id, "fecha_confirmada", detail)
         return self.repo.get_rendicion(rendicion_id)
 
     def restore_grouping(self, rendicion_id: int, confidence: float, reason: str) -> RendicionView:

@@ -7,10 +7,10 @@ import {
 import { renderFlow, eventExtra } from "../flow.js";
 import { busy, openMenu, toast } from "../feedback.js";
 import {
-  confirmAmount, deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
+  confirmAmount, confirmDate, deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
-import { statusBadge } from "./list.js";
+import { DEADLINE_ICON, statusBadge } from "./list.js";
 import {
   amountWarning, blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe,
 } from "./store.js";
@@ -133,6 +133,28 @@ function blockersBox(r) {
   return el("div", { class: "callout warn", role: "group", "aria-label": "Qué falta" },
     el("p", { class: "callout-title" }, r.status === "borrador" ? "Antes de enviarla" : "Requiere atención"),
     el("ul", {}, list.map((b) => el("li", { class: b.level }, icon("alert"), b.text))));
+}
+
+function deadlineBox(r) {
+  const d = r.chubb_deadline;
+  if (!d) return null;
+  const lines = [];
+  if (d.last_day) lines.push(`Fecha de atención: ${fmtDate(r.fecha_atencion)}. Último día: ${fmtDate(d.last_day)}.`);
+  else if (r.fecha_atencion) lines.push(`Fecha de atención: ${fmtDate(r.fecha_atencion)}. Compárala con la boleta.`);
+  if (d.date_doubt) lines.push(el("strong", {}, `Fecha dudosa: ${d.date_doubt}. Compárala con la boleta, porque el plazo depende de ella.`));
+  if (d.colmena_by) {
+    const wait = d.colmena_wait_days ? `Colmena suele aprobar en ${plural(d.colmena_wait_days, "día", "días")} o menos` : "Colmena suele aprobar el mismo día";
+    lines.push(d.colmena_late ? `${wait}: envíala cuanto antes, puede no alcanzar.`
+      : `${wait}: envíala a Colmena a más tardar el ${fmtDate(d.colmena_by)}.`);
+  }
+  if (d.state === "vencido") lines.push(`La app ya no la enviará a Chubb.${isEditable(r) ? " Si la fecha está mal leída, corrígela." : ""}`);
+  if (d.already_at_chubb) lines.push("Ya tiene una solicitud en Chubb que no fue rechazada: revísala en el portal antes de enviarla otra vez.");
+  lines.push(el("span", { class: "muted small-print" },
+    `La app solo envía a Chubb atenciones de hasta ${d.max_age_days} días. Es una regla de la app: confirma con Chubb el plazo de tu seguro.`));
+  return el("div", { class: `callout deadline ${d.state}`, role: "group", "aria-labelledby": "deadline-title" },
+    el("p", { class: "callout-title", id: "deadline-title" }, icon(DEADLINE_ICON[d.state]), d.label),
+    lines.map((line) => el("p", {}, line)),
+    d.date_doubt ? actionButton(`El ${fmtDate(r.fecha_atencion)} es correcto`, "check", () => confirmDate(r)) : null);
 }
 
 function statusActions(r) {
@@ -456,7 +478,7 @@ export function render() {
   keepFocus(() => {
     if (!r) { drawer.replaceChildren(loadingBody()); return; }
     drawer.replaceChildren(head(r), el("div", { class: "drawer-body" },
-      amountBox(r), blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
+      amountBox(r), blockersBox(r), deadlineBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
   });
   const body = drawer.querySelector(".drawer-body");
   if (body) body.scrollTop = scroll;
