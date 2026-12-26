@@ -34,6 +34,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    IncompleteRendicionError,
     InvalidTransitionError,
     RendicionView,
     Status,
@@ -339,6 +340,10 @@ def create_app(
 
     @app.exception_handler(NotEditableError)
     async def _not_editable(_: Request, exc: NotEditableError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(IncompleteRendicionError)
+    async def _incomplete(_: Request, exc: IncompleteRendicionError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(UploadError)

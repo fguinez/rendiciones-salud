@@ -124,6 +124,18 @@ Seguridad ante dobles envíos:
   monto posterior a la fecha de atención (y no asociada a otra rendición), no se envía y la
   rendición queda en `error` con el N° encontrado. Si de verdad es otra prestación:
   `run-pipeline --clients playwright --allow-duplicate ID`.
+- Si la rendición ya tiene una solicitud propia en Colmena o en Chubb (por ejemplo, porque
+  pasó por `error` y volvió a `lista`), solo se reenvía cuando el portal la muestra
+  rechazada, sin importar el monto. Si sigue en curso, está aprobada o aún no aparece, queda
+  en `error` con ese N°. Devuélvela a su estado anterior y registra ese N° por la API para
+  seguir con ella, o usa `run-pipeline --clients playwright --allow-duplicate ID` para
+  enviarla otra vez.
+- Eso vale también si la app la tiene como rechazada pero el portal ya no muestra esa
+  solicitud: el resultado guardado pudo registrarse por la API, así que no basta para
+  reenviar. Confirma el rechazo en el portal y usa `--allow-duplicate ID`; la interfaz no
+  ofrece esta salida.
+- Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
+  documentos pierde alguno, vuelve a `borrador`.
 - Justo antes del clic final se guarda un marcador en la base. Si el proceso se corta, la
   siguiente pasada no reenvía: busca la solicitud en el portal y la asocia, o deja la
   rendición en `error` pidiendo revisar. Tras revisar el portal:

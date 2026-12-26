@@ -28,7 +28,7 @@ from rendiciones.automation.browser.session import BrowserOptions, BrowserSessio
 from rendiciones.automation.fake import FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
-from rendiciones.domain import DocRole, Status, TipoPrestacion
+from rendiciones.domain import DocRole, RendicionView, Status, TipoPrestacion
 from rendiciones.pipeline import Outcome, Pipeline, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 
@@ -634,6 +634,116 @@ def test_colmena_existing_request_blocks_duplicate(
     assert allowed.request_id == "987654"
 
 
+def _resend_after_error(
+    service: RendicionService, rendicion_id: int, *, monto: int | None = 24000
+) -> RendicionView:
+    """Take a sent rendición through error → borrador → lista, leaving it with ``monto``."""
+    service.set_status(rendicion_id, Status.ERROR, error_message="x")
+    service.set_status(rendicion_id, Status.BORRADOR)
+    service.repo.update_fields(rendicion_id, {"monto": monto}, lock=True)
+    return service.repo.transition(rendicion_id, Status.LISTA)
+
+
+@pytest.mark.parametrize("monto", [24000, 30000, None])
+@pytest.mark.parametrize("estado", ["En revisión", "Aprobada"])
+def test_colmena_own_live_request_blocks_resubmission(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+    estado: str,
+    monto: int | None,
+) -> None:
+    """A rendición whose own request is not rejected is never sent again, whatever its monto."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": estado}
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    _resend_after_error(service, lab_rendicion, monto=monto)
+
+    report = Pipeline(service, make_colmena(), FakePortalClient("chubb")).run_once()
+
+    view = service.repo.get_rendicion(lab_rendicion)
+    assert (report.errors, view.status) == ([lab_rendicion], Status.ERROR)
+    assert "ya tiene la solicitud N° 777 en Colmena" in (view.error_message or "")
+    assert portals.state.posts == []
+
+
+def test_colmena_own_request_missing_from_portal_blocks_resubmission(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+) -> None:
+    """An own request Colmena does not list yet counts as live, as it does when polling."""
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    rendicion = _resend_after_error(service, lab_rendicion)
+
+    with pytest.raises(PortalError, match="777"):
+        make_colmena().submit(rendicion)
+
+    assert portals.state.posts == []
+
+
+def test_colmena_stored_rejection_does_not_replace_the_portal_answer(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+) -> None:
+    """A rejection only stored locally, which the API can also write, never allows a resend."""
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    detail = {"raw": {"estado": 7, "glsEstado": "Rechazada"}}
+    record_result(service, lab_rendicion, Portal.COLMENA, Outcome.REJECTED, detail=detail)
+    service.set_status(lab_rendicion, Status.BORRADOR)
+    rendicion = service.set_status(lab_rendicion, Status.LISTA)
+
+    with pytest.raises(PortalError, match="--allow-duplicate"):
+        make_colmena().submit(rendicion)
+
+    assert portals.state.posts == []
+
+
+@pytest.mark.parametrize(
+    ("estado", "allowed"), [("Rechazada", False), ("En revisión", True)], ids=["rejected", "flag"]
+)
+def test_colmena_own_request_can_be_resubmitted(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+    estado: str,
+    allowed: bool,
+) -> None:
+    """A rejected own request, or --allow-duplicate over a live one, lets the resend through."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": estado}
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    rendicion = _resend_after_error(service, lab_rendicion)
+    allow = frozenset({lab_rendicion}) if allowed else frozenset()
+
+    result = make_colmena(allow_duplicates=allow).submit(rendicion)
+
+    assert result.request_id == "987654"
+    assert len(portals.state.posted("reembolso-web/solicitud")) == 1
+
+
+def test_colmena_rendicion_without_monto_is_not_sent(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+) -> None:
+    """A lista rendición saved without monto is refused: duplicates cannot be ruled out."""
+    service.repo.update_fields(lab_rendicion, {"monto": None}, lock=True)
+
+    with pytest.raises(PortalError, match="Falta el monto"):
+        make_colmena().submit(service.repo.get_rendicion(lab_rendicion))
+
+    assert portals.state.posts == []
+
+
 def test_colmena_check_status_and_download(
     portals: PortalServer, make_colmena: Callable[..., ColmenaBrowserClient], tmp_path: Path
 ) -> None:
@@ -771,6 +881,63 @@ def test_chubb_submit_happy_path(
     assert b"111111111" in body
     assert body.count(b'name="soportes"') == 3
     assert service.repo.get_marker(approved_rendicion, "chubb") is not None
+
+
+@pytest.fixture
+def chubb_resend(service: RendicionService, approved_rendicion: int) -> RendicionView:
+    """Rendición with a Chubb request that went back to colmena_aprobada through error."""
+    record_submission(service, approved_rendicion, Portal.CHUBB, "4455")
+    service.set_status(approved_rendicion, Status.ERROR, error_message="x")
+    service.set_status(approved_rendicion, Status.BORRADOR)
+    service.set_status(approved_rendicion, Status.LISTA)
+    record_submission(service, approved_rendicion, Portal.COLMENA, "987654")
+    record_result(service, approved_rendicion, Portal.COLMENA, Outcome.APPROVED, 16800)
+    bono = service.repo.get_rendicion(approved_rendicion).documents[-1]
+    service.repo.record_fields(
+        approved_rendicion, {"bonificacion_document_id": bono.id}, kind="test", detail={}
+    )
+    return service.repo.get_rendicion(approved_rendicion)
+
+
+@pytest.mark.parametrize("estado", ["En Proceso", "Pagado", None])
+def test_chubb_own_live_request_blocks_resubmission(
+    chubb_resend: RendicionView,
+    portals: PortalServer,
+    make_chubb: Callable[..., ChubbBrowserClient],
+    estado: str | None,
+) -> None:
+    """An own Chubb request in course, paid or not listed yet is never sent again."""
+    if estado is not None:
+        portals.state.history = [
+            {"fecha": "01/11/2026", "id": "4455", "estado": estado, "monto": "$ 0"}
+        ]
+
+    with pytest.raises(PortalError, match="ya tiene la solicitud N° 4455 en Chubb"):
+        make_chubb().submit(chubb_resend)
+
+    assert portals.state.posted("/api/refund") == []
+
+
+@pytest.mark.parametrize(
+    ("estado", "allowed"), [("Rechazada", False), ("En Proceso", True)], ids=["rejected", "flag"]
+)
+def test_chubb_own_request_can_be_resubmitted(
+    chubb_resend: RendicionView,
+    portals: PortalServer,
+    make_chubb: Callable[..., ChubbBrowserClient],
+    estado: str,
+    allowed: bool,
+) -> None:
+    """A rejected own request, or --allow-duplicate over a live one, lets the resend through."""
+    portals.state.history = [
+        {"fecha": "01/11/2026", "id": "4455", "estado": estado, "monto": "$ 0"}
+    ]
+    allow = frozenset({chubb_resend.id}) if allowed else frozenset()
+
+    result = make_chubb(allow_duplicates=allow).submit(chubb_resend)
+
+    assert result.request_id == "4455667788"
+    assert len(portals.state.posted("/api/refund")) == 1
 
 
 def test_chubb_dry_run_does_not_send(

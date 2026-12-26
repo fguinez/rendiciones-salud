@@ -34,8 +34,9 @@ borrador → lista → colmena_enviada → colmena_aprobada → chubb_enviada �
 any → error → (previous state | borrador)
 ```
 
-Only `borrador` and `lista` are editable (`EDITABLE_STATUSES`). Every change is an `events`
-row in SQLite.
+Only `borrador` and `lista` are editable (`EDITABLE_STATUSES`), and `lista` needs tipo, fecha
+and monto (`services.set_status`; an edit or move that loses one demotes it). Every change is
+an `events` row in SQLite.
 
 `workflow.py` layers a per-account view on top: stages of `AccountSpec`s (Colmena, Chubb,
 optional `abono_colmena` / `abono_chubb` bank nodes) with `requires`/`provides`, so an order
