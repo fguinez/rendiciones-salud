@@ -1,4 +1,4 @@
-// Entry point: top-level routing between the Rendiciones, Flujo and Cuentas views.
+// Entry point: top-level routing between the Rendiciones, Resumen, Flujo and Cuentas views.
 
 import { $, loadMeta } from "./js/core.js";
 import { loadAccounts } from "./js/cuentas.js";
@@ -6,8 +6,9 @@ import { dropTarget, editor, isDirty, loadEditor, resetEditor, saveEditor, setSt
 import { loadPipeline, loadWorkflow, startPipeline } from "./js/pipeline.js";
 import { initRendiciones, showRendiciones } from "./js/rendiciones/index.js";
 import { parseHash } from "./js/rendiciones/store.js";
+import { initSummary, showSummary } from "./js/resumen.js";
 
-const VIEWS = ["rendiciones", "flujo", "cuentas"];
+const VIEWS = ["rendiciones", "resumen", "flujo", "cuentas"];
 let currentView = null;
 
 function route() {
@@ -29,6 +30,7 @@ function route() {
   document.body.dataset.view = view;
   if (view === "cuentas") { if (entering) loadAccounts(); }
   else if (view === "flujo") { if (entering) loadEditor(); }
+  else if (view === "resumen") showSummary();
   else {
     if (entering) loadPipeline();
     showRendiciones({ entering });
@@ -45,6 +47,7 @@ async function init() {
   window.addEventListener("beforeunload", (e) => { if (isDirty()) e.preventDefault(); });
 
   initRendiciones();
+  initSummary();
   // pushState does not fire hashchange; listen to both and let route() be idempotent.
   window.addEventListener("hashchange", route);
   window.addEventListener("popstate", route);
