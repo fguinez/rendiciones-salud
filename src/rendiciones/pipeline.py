@@ -30,7 +30,7 @@ from rendiciones.bank import BankClient, BankError, BankMovement
 from rendiciones.bank.expected import expected_transfer
 from rendiciones.bank.matching import Expected, match_transfers
 from rendiciones.bank.settings import BankSettings
-from rendiciones.db import utcnow
+from rendiciones.db import NotFoundError, utcnow
 from rendiciones.domain import DocRole, InvalidTransitionError, RendicionView, Status
 from rendiciones.services import RendicionService, amount_needs_confirmation
 from rendiciones.workflow import (
@@ -268,10 +268,18 @@ class Pipeline:
 
     def submit_ready(self, report: PipelineReport) -> None:
         """Submit every rendición in ``lista`` to Colmena, unless its monto is unconfirmed."""
-        for rendicion in self.repo.list_rendiciones(Status.LISTA):
+        for listed in self.repo.list_rendiciones(Status.LISTA):
+            # Sending the previous one takes a while: this one may have been edited meanwhile.
+            try:
+                rendicion = self.repo.get_rendicion(listed.id)
+            except NotFoundError:
+                continue
             if amount_needs_confirmation(rendicion):
                 report.unconfirmed.append(rendicion.id)
                 logger.warning("rendicion %d not sent: amount not confirmed", rendicion.id)
+                continue
+            if rendicion.status != Status.LISTA:
+                logger.info("rendicion %d not sent: no longer lista", rendicion.id)
                 continue
             if self._skip(report, Portal.COLMENA, rendicion.id):
                 continue
