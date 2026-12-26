@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -223,12 +224,15 @@ def cmd_accounts(args: argparse.Namespace) -> int:
 
 def cmd_clear_marker(args: argparse.Namespace) -> int:
     """Remove the idempotency marker left by an interrupted submission."""
+    from rendiciones.db import NotFoundError
     from rendiciones.services import RendicionService
 
     service = RendicionService(Settings.from_env(), build_classifier("rules"))
     removed = service.repo.clear_marker(args.id, args.portal)
     if removed:
-        service.repo.add_event(args.id, f"{args.portal}_marcador_borrado", {"via": "cli"})
+        with contextlib.suppress(NotFoundError):  # the rendición may be deleted already
+            service.repo.get_rendicion(args.id)
+            service.repo.add_event(args.id, f"{args.portal}_marcador_borrado", {"via": "cli"})
     print("Marcador borrado." if removed else "No había marcador para esa rendición.")
     return 0
 
@@ -295,8 +299,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         action="append",
         metavar="ID",
-        help="Enviar aunque el portal ya tenga una solicitud de la rendición o, en Colmena, una "
-        "con el mismo monto (repetible)",
+        help="Enviar aunque el portal ya tenga una solicitud con sus documentos o, en Colmena, "
+        "una con el mismo monto (repetible)",
     )
     run.set_defaults(func=cmd_run_pipeline)
 

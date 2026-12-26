@@ -36,9 +36,9 @@ from rendiciones.automation.browser.common import (
     MARKER_FINAL_CLICK,
     SubmissionLedger,
     private_tmpdir,
+    refuse_if_already_sent,
     stamp,
     take_screenshot,
-    unrejected_request_error,
 )
 from rendiciones.automation.browser.files import UploadFile, prepare_chubb
 from rendiciones.automation.browser.mappings import (
@@ -256,7 +256,12 @@ class ChubbBrowserClient:
                         f"{files} archivos) sin enviar",
                         raw={"dry_run": True, "chubb_benefit": prestacion.benefit},
                     )
-                self.ledger.set_marker(rendicion.id, PORTAL, MARKER_FINAL_CLICK)
+                self.ledger.set_marker(
+                    rendicion.id,
+                    PORTAL,
+                    MARKER_FINAL_CLICK,
+                    sha256s=[d.sha256 for d in rendicion.documents],
+                )
                 request = self._send(page, send)
                 request_id = self._request_id(page, request)
                 self.ledger.set_marker(rendicion.id, PORTAL, MARKER_DONE, request_id)
@@ -287,14 +292,8 @@ class ChubbBrowserClient:
         """Honour an existing marker and refuse while an earlier request may still be live."""
         marker = self.ledger.get_marker(rendicion.id, PORTAL)
         if marker is None:
-            own_id = rendicion.chubb_request_id
-            if (
-                own_id
-                and rendicion.id not in self.allow_duplicates
-                and self._check_status(own_id).state != PortalState.REJECTED
-            ):
-                logger.warning("rendicion %d: own chubb request not rejected", rendicion.id)
-                raise unrejected_request_error("Chubb", own_id, rendicion.id)
+            if rendicion.id not in self.allow_duplicates:
+                refuse_if_already_sent(self.ledger, PORTAL, rendicion, self._check_status)
             return None
         if marker.request_id:
             return SubmissionResult(ok=True, request_id=marker.request_id, raw={"recuperado": True})

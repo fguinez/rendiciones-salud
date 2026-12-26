@@ -34,6 +34,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    EarlierNumberError,
     IncompleteRendicionError,
     InvalidTransitionError,
     RendicionView,
@@ -146,6 +147,8 @@ class DocumentPatchPayload(BaseModel):
 
 class SubmissionIn(BaseModel):
     """Report that a rendición was submitted to a portal."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     portal: Portal
     request_id: str = Field(min_length=1, max_length=120)
@@ -344,6 +347,10 @@ def create_app(
 
     @app.exception_handler(IncompleteRendicionError)
     async def _incomplete(_: Request, exc: IncompleteRendicionError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(EarlierNumberError)
+    async def _earlier_number(_: Request, exc: EarlierNumberError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(UploadError)

@@ -18,6 +18,7 @@ from rendiciones.domain import (
     DocType,
     DocumentEdit,
     DocumentView,
+    EarlierNumberError,
     Event,
     Extraction,
     RendicionView,
@@ -98,6 +99,14 @@ CREATE TABLE IF NOT EXISTS submission_markers (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (rendicion_id, portal)
 );
+CREATE TABLE IF NOT EXISTS submitted_documents (
+    rendicion_id INTEGER NOT NULL,  -- no foreign key: outlives a deleted rendición
+    portal TEXT NOT NULL,
+    request_id TEXT NOT NULL,  -- '' while an interrupted submission is unconfirmed
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (rendicion_id, portal, request_id, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_submitted_documents_sha ON submitted_documents(sha256);
 CREATE TABLE IF NOT EXISTS bank_payments (
     rendicion_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
     account TEXT NOT NULL,
@@ -112,9 +121,70 @@ CREATE TABLE IF NOT EXISTS bank_payments (
 );
 """
 
+# Rebuilds submitted_documents for requests saved without it (an older version of the app),
+# from the documents a rendición has now plus those taken out of it since the submission: its
+# first final click after the previous request, or the registration if it had none. A click whose
+# marker a person cleared before another one does not count, and neither does, as the previous
+# request, a N° that already was of another rendición. A marker without a click since the last N°
+# is a leftover.
+_BACKFILL_SUBMITTED_DOCUMENTS = """
+WITH numbers AS (
+    SELECT rendicion_id, replace(kind, '_enviada', '') AS portal,
+        json_extract(detail_json, '$.request_id') AS request_id, MIN(id) AS recorded
+    FROM events WHERE kind IN ('colmena_enviada', 'chubb_enviada') GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT m.rendicion_id, m.portal, COALESCE(m.request_id, ''), COALESCE((
+        SELECT MAX(id) FROM events WHERE rendicion_id = m.rendicion_id AND m.request_id IS NOT NULL
+            AND kind = m.portal || '_marcador' AND json_extract(detail_json, '$.state') = 'done'
+    ), (SELECT MAX(id) + 1 FROM events))
+    FROM submission_markers m
+), markers AS (
+    SELECT id, rendicion_id, replace(kind, '_marcador', '') AS portal,
+        json_extract(detail_json, '$.state') AS state
+    FROM events WHERE kind IN ('colmena_marcador', 'chubb_marcador')
+    UNION ALL
+    SELECT id, rendicion_id, replace(kind, '_marcador_borrado', ''), 'cleared'
+    FROM events WHERE kind IN ('colmena_marcador_borrado', 'chubb_marcador_borrado')
+), steps AS (
+    SELECT *, LEAD(state) OVER (PARTITION BY rendicion_id, portal ORDER BY id) AS next_state
+    FROM markers
+), requests AS (
+    SELECT r.*, COALESCE((
+        SELECT MIN(c.id) FROM steps c
+        WHERE c.rendicion_id = r.rendicion_id AND c.portal = r.portal
+            AND c.state = 'final_click' AND c.id < r.recorded
+            AND (c.next_state IS NOT 'cleared' OR NOT EXISTS (
+                SELECT 1 FROM steps n WHERE n.rendicion_id = c.rendicion_id AND n.portal = c.portal
+                    AND n.state = 'final_click' AND n.id > c.id AND n.id < r.recorded
+            ))
+            AND c.id > COALESCE((
+                SELECT MAX(p.recorded) FROM numbers p WHERE p.rendicion_id = r.rendicion_id
+                    AND p.portal = r.portal AND p.recorded < r.recorded AND NOT EXISTS (
+                        SELECT 1 FROM numbers o WHERE o.portal = p.portal
+                            AND o.request_id = p.request_id AND o.recorded < p.recorded
+                    )
+            ), 0)
+    ), r.recorded) AS event_id
+    FROM numbers r WHERE r.request_id IS NOT NULL
+)
+INSERT OR IGNORE INTO submitted_documents (rendicion_id, portal, request_id, sha256)
+SELECT r.rendicion_id, r.portal, r.request_id, d.sha256
+FROM requests r JOIN documents d ON d.rendicion_id = r.rendicion_id OR d.id IN (
+    SELECT j.value FROM events e, json_each(e.detail_json, '$.document_ids') j
+    WHERE e.rendicion_id = r.rendicion_id AND e.kind = 'documento_quitado' AND e.id > r.event_id
+)
+WHERE (r.request_id != '' OR r.event_id < r.recorded) AND NOT EXISTS (
+    SELECT 1 FROM submitted_documents s WHERE s.portal = r.portal AND s.request_id = r.request_id
+        AND (s.rendicion_id = r.rendicion_id
+            OR (s.request_id != '' AND s.rendicion_id NOT IN (SELECT id FROM rendiciones)))
+)
+ORDER BY IIF(r.request_id = '', r.event_id, r.recorded)
+"""
+
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.
 _ADDED_COLUMNS = (("documents", "edited_fields_json", "TEXT NOT NULL DEFAULT '[]'"),)
 
+_REQUEST_COLUMNS = {"colmena": "colmena_request_id", "chubb": "chubb_request_id"}
 _EDITABLE_FIELDS = ("tipo_prestacion", "fecha_atencion", "monto")
 _RESULT_FIELDS = frozenset(
     {
@@ -144,6 +214,15 @@ class SubmissionMarker:
     request_id: str | None
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class EarlierRequest:
+    """A request already sent to a portal with some of a rendición's documents."""
+
+    rendicion_id: int
+    request_id: str  # "" while an interrupted submission is unconfirmed
+    rendicion_exists: bool = True
 
 
 class NotFoundError(LookupError):
@@ -178,6 +257,7 @@ class Repository:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
             self._add_missing_columns(conn)
+            conn.execute(_BACKFILL_SUBMITTED_DOCUMENTS)
         db_path.chmod(FILE_MODE)
 
     @contextmanager
@@ -481,6 +561,15 @@ class Repository:
                 f"UPDATE rendiciones SET {assignments} WHERE id = ?",  # noqa: S608
                 (*[self._sql_value(v) for v in updates.values()], rendicion_id),
             )
+            for portal, column in _REQUEST_COLUMNS.items():
+                if updates.get(column):
+                    self._refuse_number_of_earlier_send(conn, rendicion_id, portal, updates[column])
+                    self._resolve_orphans(conn, rendicion_id, portal, updates[column])
+                    self._tie_documents(conn, rendicion_id, portal, updates[column])
+                    conn.execute(
+                        "DELETE FROM submission_markers WHERE rendicion_id = ? AND portal = ?",
+                        (rendicion_id, portal),
+                    )
             self._event(conn, rendicion_id, kind, current, target, detail or {})
         return self.get_rendicion(rendicion_id)
 
@@ -560,9 +649,18 @@ class Repository:
         )
 
     def set_marker(
-        self, rendicion_id: int, portal: str, state: str, request_id: str | None = None
+        self,
+        rendicion_id: int,
+        portal: str,
+        state: str,
+        request_id: str | None = None,
+        *,
+        sha256s: Sequence[str] = (),
     ) -> None:
-        """Create or update the submission marker (committed before returning)."""
+        """Create or update the submission marker (committed before returning).
+
+        ``sha256s`` are the documents being sent, tied to the request from then on.
+        """
         now = utcnow().isoformat()
         with self.connect() as conn:
             self._require(conn, rendicion_id)
@@ -575,20 +673,59 @@ class Repository:
                 "updated_at = excluded.updated_at",
                 (rendicion_id, portal, state, request_id, now, now),
             )
+            conn.executemany(
+                "INSERT OR IGNORE INTO submitted_documents VALUES (?, ?, '', ?)",
+                [(rendicion_id, portal, sha256) for sha256 in sha256s],
+            )
+            if request_id:
+                self._tie_documents(conn, rendicion_id, portal, request_id)
             self._event(conn, rendicion_id, f"{portal}_marcador", None, None, {"state": state})
 
     def clear_marker(self, rendicion_id: int, portal: str) -> bool:
-        """Delete the marker; return True if one existed."""
+        """Forget an unconfirmed submission, even of a deleted rendición; True if there was one."""
         with self.connect() as conn:
             cur = conn.execute(
                 "DELETE FROM submission_markers WHERE rendicion_id = ? AND portal = ?",
                 (rendicion_id, portal),
             )
-        return cur.rowcount > 0
+            pending = conn.execute(
+                "DELETE FROM submitted_documents "
+                "WHERE rendicion_id = ? AND portal = ? AND request_id = ''",
+                (rendicion_id, portal),
+            )
+        return cur.rowcount > 0 or pending.rowcount > 0
+
+    def earlier_requests(self, portal: str, rendicion: RendicionView) -> list[EarlierRequest]:
+        """Requests of the rendición or with any of its documents, its own latest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT s.rendicion_id, s.request_id, r.id IS NOT NULL AS alive "
+                "FROM submitted_documents s LEFT JOIN rendiciones r ON r.id = s.rendicion_id "
+                "WHERE s.portal = ? AND (s.rendicion_id = ? "
+                "OR s.sha256 IN (SELECT value FROM json_each(?))) "
+                "GROUP BY s.rendicion_id, s.request_id "
+                "ORDER BY s.rendicion_id != ?, MAX(s.rowid) DESC",
+                (
+                    portal,
+                    rendicion.id,
+                    json.dumps([d.sha256 for d in rendicion.documents]),
+                    rendicion.id,
+                ),
+            ).fetchall()
+        own_id = getattr(rendicion, _REQUEST_COLUMNS[portal])
+        found = [EarlierRequest(rendicion.id, own_id)] if own_id else []
+        found += [
+            EarlierRequest(int(r["rendicion_id"]), str(r["request_id"]), bool(r["alive"]))
+            for r in rows
+        ]
+        unique: dict[str | int, EarlierRequest] = {}
+        for earlier in found:
+            unique.setdefault(earlier.request_id or earlier.rendicion_id, earlier)
+        return list(unique.values())
 
     def known_request_ids(self, portal: str) -> set[str]:
         """Request ids already linked to some rendición on ``portal``."""
-        column = {"colmena": "colmena_request_id", "chubb": "chubb_request_id"}[portal]
+        column = _REQUEST_COLUMNS[portal]
         with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT {column} AS rid FROM rendiciones WHERE {column} IS NOT NULL"  # noqa: S608
@@ -668,6 +805,78 @@ class Repository:
         if isinstance(value, dict):
             return json.dumps(value, default=str)
         return value
+
+    @staticmethod
+    def _tie_documents(
+        conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
+    ) -> None:
+        """Link a request to the documents sent at the final click.
+
+        Without any linked yet, by it or by a deleted rendición, it takes the current ones;
+        otherwise they may never have been sent.
+        """
+        sent = conn.execute(
+            "DELETE FROM submitted_documents "
+            "WHERE rendicion_id = ? AND portal = ? AND request_id = '' RETURNING sha256",
+            (rendicion_id, portal),
+        ).fetchall()
+        conn.executemany(
+            "INSERT OR IGNORE INTO submitted_documents VALUES (?, ?, ?, ?)",
+            [(rendicion_id, portal, request_id, row["sha256"]) for row in sent],
+        )
+        conn.execute(
+            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
+            "WHERE rendicion_id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ? "
+            "AND (rendicion_id = ? OR rendicion_id NOT IN (SELECT id FROM rendiciones)))",
+            (rendicion_id, portal, request_id, rendicion_id, portal, request_id, rendicion_id),
+        )
+
+    @staticmethod
+    def _refuse_number_of_earlier_send(
+        conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
+    ) -> None:
+        """Refuse to settle an interrupted send with a N° linked before it: it is not its N°.
+
+        Rows are inserted at the final click and again when their N° is linked, so rowids tell
+        which happened first.
+        """
+        row = conn.execute(
+            "SELECT 1 FROM submitted_documents p JOIN submitted_documents s "
+            "ON s.portal = p.portal AND s.request_id = ? AND s.rowid < p.rowid "
+            "WHERE p.rendicion_id = ? AND p.portal = ? AND p.request_id = ''",
+            (request_id, rendicion_id, portal),
+        ).fetchone()
+        if row is not None:
+            raise EarlierNumberError(portal, request_id, rendicion_id)
+
+    @staticmethod
+    def _resolve_orphans(
+        conn: sqlite3.Connection, rendicion_id: int, portal: str, request_id: str
+    ) -> None:
+        """Give a new N° registered by hand to the interrupted send of a deleted rendición.
+
+        Not if several were interrupted, as it is the N° of only one. A marker means the client
+        has just sent a new request, which confirms nothing about it.
+        """
+        sent = conn.execute(
+            "DELETE FROM submitted_documents "
+            "WHERE portal = ? AND request_id = '' "
+            "AND rendicion_id = (SELECT MIN(s.rendicion_id) FROM submitted_documents s "
+            "JOIN documents d ON d.sha256 = s.sha256 "
+            "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '' "
+            "AND s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "HAVING COUNT(DISTINCT s.rendicion_id) = 1) "
+            "AND NOT EXISTS (SELECT 1 FROM submission_markers "
+            "WHERE rendicion_id = ? AND portal = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM submitted_documents "
+            "WHERE portal = ? AND request_id = ?) RETURNING rendicion_id, sha256",
+            (portal, rendicion_id, portal, rendicion_id, portal, portal, request_id),
+        ).fetchall()
+        conn.executemany(
+            "INSERT INTO submitted_documents VALUES (?, ?, ?, ?)",
+            [(row["rendicion_id"], portal, request_id, row["sha256"]) for row in sent],
+        )
 
     @staticmethod
     def _add_missing_columns(conn: sqlite3.Connection) -> None:
