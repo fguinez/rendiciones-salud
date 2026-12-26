@@ -72,12 +72,19 @@ def shared_documents_error(portal: str, earlier: EarlierRequest, rendicion_id: i
     """Refusal to send documents that travelled in another rendición's unrejected request."""
     other = earlier.rendicion_id
     if not earlier.request_id:
-        where = f"en la rendición {other}" if earlier.rendicion_exists else "en esta"
+        if earlier.rendicion_exists:
+            first = " primero el N° de Colmena y, ya aprobada," if portal == "Chubb" else ""
+            advice = (
+                f"devuelve esos documentos a la rendición {other} (ambas en borrador), déjala "
+                f"lista y registra ahí{first} su N°"
+            )
+        else:
+            advice = "devuelve la rendición a su estado anterior y registra en ella su N°"
         return PortalError(
             f"Esta rendición tiene documentos de un envío a {portal} de la rendición {other} que "
             "quedó interrumpido, así que no se envió. Revisa el portal: si la solicitud existe, "
-            f"devuelve la rendición a su estado anterior y registra el N° {where} por la API; si "
-            f"no, ejecuta `rendiciones clear-marker {other} {portal.lower()}` y reintenta."
+            f"{advice} por la API; si no, ejecuta `rendiciones clear-marker {other} "
+            f"{portal.lower()}` y reintenta."
         )
     if earlier.rendicion_exists:
         gone = ""
