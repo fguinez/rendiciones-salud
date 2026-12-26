@@ -190,16 +190,19 @@ function paintSession(session) {
 async function group(session) {
   session.phase = "grouping";
   paintSession(session);
+  let grouped = true;
   try {
     const g = await api("POST", `/api/batches/${session.batchId}/group`);
     session.grouping.created.push(...g.created);
     session.grouping.extended.push(...g.extended);
   } catch (err) {
+    grouped = false;
     toast("Se subieron, pero no se pudieron agrupar: " + err.message, "error");
   }
   session.phase = "done";
   await refresh();
   paintSession(session);
+  return grouped;
 }
 
 function review(session) {
@@ -225,8 +228,7 @@ async function uploadAll(items) {
 
 async function retry(session, row) {
   await uploadOne(session, row);
-  if (row.state === "ok" || row.res?.adopted) {
-    await group(session);
+  if ((row.state === "ok" || row.res?.adopted) && await group(session)) {
     toast("Archivo subido y agrupado", { kind: "ok", action: { label: "Revisar", run: () => review(session) } });
   }
 }
