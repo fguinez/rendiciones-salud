@@ -224,10 +224,15 @@ DateSource = tuple[int, str, date | None]  # document id, type and fecha
 
 @dataclass(frozen=True)
 class DateReview:
-    """The fecha de atención the user confirmed, and what the documents said at that moment."""
+    """What the user decided about the fecha de atención.
 
-    fecha: date
-    documents: frozenset[DateSource]
+    ``typed`` tells a fecha set by hand from one that stayed behind when the documents changed.
+    A confirmation keeps what the documents said at that moment.
+    """
+
+    typed: bool = False
+    confirmed: date | None = None
+    documents: frozenset[DateSource] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -260,7 +265,7 @@ class RendicionView:
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
     amount_review: AmountReview = AmountReview()
-    date_review: DateReview | None = None
+    date_review: DateReview = DateReview()
 
     @property
     def date_sources(self) -> frozenset[DateSource]:

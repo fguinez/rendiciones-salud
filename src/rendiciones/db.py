@@ -829,19 +829,24 @@ class Repository:
     def _date_reviews(
         conn: sqlite3.Connection, rendicion_id: int | None = None
     ) -> dict[int, DateReview]:
-        """Last fecha de atención confirmed, with what the documents said then."""
+        """Replay the events that settle a fecha de atención: typed, confirmed or recomputed."""
         rows = conn.execute(
-            "SELECT rendicion_id, detail_json FROM events WHERE kind = 'fecha_confirmada' "
+            "SELECT rendicion_id, kind, detail_json FROM events "
+            "WHERE kind IN ('editada', 'fecha_confirmada', 'valores_desbloqueados') "
             "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
             (rendicion_id, rendicion_id),
         ).fetchall()
         reviews: dict[int, DateReview] = {}
         for row in rows:
             rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
-            reviews[rid] = DateReview(
-                date.fromisoformat(detail["fecha"]),
-                frozenset((i, kind, _d(fecha)) for i, kind, fecha in detail["documents"]),
-            )
+            review = reviews.get(rid, DateReview())
+            if row["kind"] == "fecha_confirmada":
+                sources = frozenset((i, kind, _d(fecha)) for i, kind, fecha in detail["documents"])
+                reviews[rid] = replace(review, confirmed=_d(detail["fecha"]), documents=sources)
+            elif row["kind"] == "valores_desbloqueados":
+                reviews[rid] = replace(review, typed=False)
+            elif "fecha_atencion" in detail["fields"]:
+                reviews[rid] = replace(review, typed=True)
         return reviews
 
     @staticmethod
@@ -896,7 +901,7 @@ class Repository:
             documents=tuple(docs),
             bank_payments=payments or {},
             amount_review=amount_review or AmountReview(),
-            date_review=date_review,
+            date_review=date_review or DateReview(),
         )
 
 

@@ -125,7 +125,7 @@ def date_doubt(rendicion: RendicionView) -> str | None:
     if any(d < fecha for d in dates):
         return f"hay {'una boleta' if boletas else 'un documento'} con una fecha anterior"
     if fecha not in dates:
-        return None  # typed by the user
+        return None if rendicion.date_review.typed else "no coincide con los documentos"
     if not boletas:
         return "no viene de una boleta"
     if len(dates) < len(boletas):
@@ -140,7 +140,7 @@ def date_doubt(rendicion: RendicionView) -> str | None:
 def _date_confirmed(rendicion: RendicionView) -> bool:
     """Whether the user confirmed this very fecha while the documents said the same."""
     review = rendicion.date_review
-    return review is not None and (review.fecha, review.documents) == (
+    return review.confirmed is not None and (review.confirmed, review.documents) == (
         rendicion.fecha_atencion,
         rendicion.date_sources,
     )
