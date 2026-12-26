@@ -16,6 +16,7 @@
       </div>
       <nav class="tabs" aria-label="Secciones">
         <a href="#rendiciones" data-view="rendiciones">Rendiciones</a>
+        <a href="#resumen" data-view="resumen">Resumen</a>
         <a href="#flujo" data-view="flujo">Flujo</a>
         <a href="#cuentas" data-view="cuentas">Cuentas</a>
       </nav>
@@ -98,6 +99,18 @@
       <div id="list" class="list"></div>
       <div id="bulk-bar" class="bulk-bar" role="toolbar" aria-label="Acciones para la selección" hidden></div>
     </section>
+  </main>
+
+  <main id="view-resumen" hidden>
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">Resumen</h2>
+        <p class="totals muted">El año es el de la fecha de atención, no el del envío ni el del pago.</p>
+      </div>
+      <label class="year-select">Año <select id="summary-year"></select></label>
+    </div>
+    <p id="summary-error" class="error-msg" role="alert" hidden></p>
+    <div id="summary" class="summary"></div>
   </main>
 
   <main id="view-flujo" hidden>
