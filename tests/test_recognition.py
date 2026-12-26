@@ -266,6 +266,11 @@ def test_rules_provider_name_skips_title_and_folio() -> None:
         ("BOLETA ELECTRÓNICA N° 4501 10:30", "4501"),
         ("BOLETA ELECTRÓNICA\nPresupuesto\nN° 777", None),
         ("ORDEN MÉDICA N° 88\nSe solicita: Hemograma", "88"),
+        ("ORDEN DE EXÁMENES N° 88\nSe solicita: Hemograma", "88"),
+        ("INFORME DE LABORATORIO N° 88\nHemograma", "88"),
+        ("INFORME DE RESULTADOS\nOrden de laboratorio N° 12\nInforme N° 88", "88"),
+        ("BOLETA ELECTRÓNICA\nOrden de exámenes N° 777", None),
+        ("BOLETA ELECTRÓNICA\nPSICÓLOGA\nReg. N° 777\nBOLETA N° 4501", "4501"),
     ],
 )
 def test_rules_folio_needs_a_document_context(text: str, expected: str | None) -> None:
@@ -316,6 +321,7 @@ def test_extract_date_keeps_emission_over_doubtful_atencion(lines: list[str]) ->
         ["F. NAC. 01/02/2001"],
         ["FECHA DE NACIMIENTO", "01/02/2001"],
         ["VENCIMIENTO FECHA EMISION", "05/11/2026 05/10/2026"],
+        ["FECHA EMISION:", "FECHA VENCIMIENTO:", "05/10/2026", "05/11/2026"],
         ["FECHA: L5/10/2026"],
         ["FECHA: 1 5/10/2026"],
         ["FECHA: 05/10/20 26"],
@@ -526,6 +532,13 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Total $ 1.250 000"], None),
         (["Detalle Total $ Observaciones", "Total $ 28.000"], 28000),
         (["Total $ 28.000", "Monto autorizado, cod. 123 456"], 28000),
+        (["Monto neto $ 23.5Z9", "IVA $ 4.471", "Monto total $ 28.000"], 28000),
+        (["Monto total $ 28.000", "Monto exento $ O.-"], 28000),
+        (["Monto neto $ 23.5Z9", "IVA $ 4.471"], None),
+        (["Monto neto $ 23.5Z9", "Total IVA $ 4.471", "T0TAL $ 28.000"], None),
+        (["Monto exento a pagar $ 28.O00", "Total ahorro $ 5.000"], None),
+        (["Total neto $ 23.529", "Total $ 28.O00"], None),
+        (["Monto exento $ 5.000", "Monto afecto $ 23.O00"], None),
     ],
 )
 def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
