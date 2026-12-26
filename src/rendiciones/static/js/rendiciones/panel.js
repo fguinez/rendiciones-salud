@@ -7,11 +7,13 @@ import {
 import { renderFlow, eventExtra } from "../flow.js";
 import { busy, openMenu, toast } from "../feedback.js";
 import {
-  deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
+  confirmAmount, deleteDocument, deleteRendiciones, failed, moveDocs, patchDocument, patchRendicion, recompute, setStatus,
 } from "./actions.js";
 import { endDocDrag, startDocDrag } from "./dnd.js";
 import { statusBadge } from "./list.js";
-import { blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe } from "./store.js";
+import {
+  amountWarning, blockers, isEditable, LOW_DOC, LOW_GROUPING, missingFields, setQuery, state, subscribe,
+} from "./store.js";
 
 const panel = { shownId: null, expanded: new Set(), drafts: new Map(), errors: new Map() };
 const NARROW = window.matchMedia("(max-width: 899px)");
@@ -86,9 +88,18 @@ function actionButton(label, iconName, run, { variant = "secondary", disabledRea
   }, iconName ? icon(iconName) : null, label);
   btn.addEventListener("click", () => {
     if (disabledReason) { toast(disabledReason, "info"); return; }
-    busy(btn, run);
+    busy(btn, run).then(() => refocus(btn));
   });
   return btn;
+}
+
+/** A disabled or replaced button drops the focus: give it back, or to the next action. */
+function refocus(btn) {
+  const active = document.activeElement;
+  if (active !== document.body && !active.closest("dialog:not([open])")) return;
+  const next = btn.isConnected ? btn
+    : $(`#panel [data-focus-key="${CSS.escape(btn.dataset.focusKey)}"]`) || $("#panel .drawer-actions button");
+  next?.focus({ preventScroll: true });
 }
 
 function head(r) {
@@ -102,10 +113,21 @@ function head(r) {
     el("button", { class: "button ghost icon-only", type: "button", "aria-label": "Cerrar panel", title: "Cerrar (Esc)", onclick: closePanel }, icon("x")));
 }
 
+function amountBox(r) {
+  if (!r.monto_por_confirmar) return null;
+  return el("div", { class: "callout warn amount", role: "group", "aria-labelledby": "amount-title" },
+    el("p", { class: "callout-title", id: "amount-title" }, icon("alert", "warn"), amountWarning(r)),
+    el("p", {}, r.monto_no_coincide
+      ? "Las boletas cambiaron después de que lo escribiste. Si no corresponde, corrígelo o recalcúlalo desde los documentos."
+      : "Puede ser la misma boleta repetida, o boletas que van en rendiciones separadas. Si no corresponde, corrige el monto o mueve una boleta."),
+    r.status === "lista" ? el("p", {}, el("strong", {}, "No se enviará hasta que lo confirmes.")) : null,
+    actionButton(`Confirmar ${fmtMoney(r.monto)}`, "check", () => confirmAmount(r)));
+}
+
 function blockersBox(r) {
-  const list = blockers(r);
+  const list = blockers(r).filter((b) => b.level !== "amount");
   if (!list.length) {
-    if (r.status === "borrador") return el("div", { class: "callout ok" }, icon("check"), el("span", {}, "Tiene todo lo necesario. Márcala como lista para que salga en la próxima pasada."));
+    if (r.status === "borrador" && !r.monto_por_confirmar) return el("div", { class: "callout ok" }, icon("check"), el("span", {}, "Tiene todo lo necesario. Márcala como lista para que salga en la próxima pasada."));
     return null;
   }
   return el("div", { class: "callout warn", role: "group", "aria-label": "Qué falta" },
@@ -132,7 +154,7 @@ function statusActions(r) {
   }
   if (!out.length) return null;
   const note = r.status === "borrador" && missing.length ? `Falta ${missing.join(", ")}.`
-    : r.status === "lista" ? "Sale en la próxima pasada de envío." : null;
+    : r.status === "lista" && !r.monto_por_confirmar ? "Sale en la próxima pasada de envío." : null;
   return el("div", { class: "drawer-actions" }, out, note ? el("span", { class: "muted small-print" }, note) : null);
 }
 
@@ -165,7 +187,7 @@ function fieldsSection(r) {
   const original = { tipo_prestacion: valueOf(r.tipo_prestacion), fecha_atencion: valueOf(r.fecha_atencion), monto: valueOf(r.monto) };
   const save = el("button", { class: "button small", type: "submit", "data-focus-key": "r-save" }, "Guardar");
   const cancel = el("button", { class: "button ghost small", type: "button", onclick: () => discard(key) }, "Descartar");
-  const bar = el("div", { class: "form-bar" }, el("span", { class: "muted small-print" }, "Al guardar, estos valores quedan fijados y ya no se recalculan."), cancel, save);
+  const bar = el("div", { class: "form-bar" }, el("span", { class: "muted small-print" }, "Al guardar, estos valores quedan fijados y ya no se recalculan; el monto, solo si lo cambias."), cancel, save);
   const form = el("form", { class: "form-grid", novalidate: true },
     field("Tipo de prestación", select("tipo_prestacion", ENUMS.tipo, LABELS.tipo, r.tipo_prestacion, "—"), { error: errors.tipo_prestacion }),
     field("Fecha de atención", el("input", { name: "fecha_atencion", type: "date", value: original.fecha_atencion }), { error: errors.fecha_atencion }),
@@ -381,6 +403,7 @@ function eventText(ev) {
   let extra = eventExtra(ev);
   const ids = ev.detail.document_ids || (ev.detail.document_id != null ? [ev.detail.document_id] : null);
   if (ev.kind === "documento_editado" && ev.detail.fields) extra = `: ${ev.detail.fields.map((f) => FIELD_NAMES[f] || f).join(", ")}`;
+  else if (ev.detail.monto_por_confirmar) extra = ": monto por confirmar";
   else if (ids && ids.length > 1 && ev.kind !== "documento_editado") extra += ` (${plural(ids.length, "documento", "documentos")})`;
   return `${LABELS.event[ev.kind] || ev.kind}${extra}${change}`;
 }
@@ -433,7 +456,7 @@ export function render() {
   keepFocus(() => {
     if (!r) { drawer.replaceChildren(loadingBody()); return; }
     drawer.replaceChildren(head(r), el("div", { class: "drawer-body" },
-      blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
+      amountBox(r), blockersBox(r), statusActions(r), progressSection(r), fieldsSection(r), docsSection(r), historySection(r), dangerZone(r)));
   });
   const body = drawer.querySelector(".drawer-body");
   if (body) body.scrollTop = scroll;

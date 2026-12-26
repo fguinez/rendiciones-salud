@@ -51,7 +51,14 @@ from rendiciones.runner import (
     clients_factory,
 )
 from rendiciones.rut import normalize as normalize_rut
-from rendiciones.services import NotEditableError, RendicionService
+from rendiciones.services import (
+    AmountNotConfirmedError,
+    NotEditableError,
+    RendicionService,
+    amount_confirmed,
+    amount_differs,
+    amount_needs_confirmation,
+)
 from rendiciones.storage import UploadError
 from rendiciones.workflow import (
     ACCOUNTS,
@@ -95,6 +102,12 @@ class MoveRequest(BaseModel):
     """Target rendición for a document (null = new rendición)."""
 
     rendicion_id: int | None = None
+
+
+class ConfirmAmountPayload(BaseModel):
+    """Monto the user saw and confirmed."""
+
+    monto: int = Field(ge=0)
 
 
 class RestoreGroupingPayload(BaseModel):
@@ -229,6 +242,9 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "monto": r.monto,
         "grouping_confidence": r.grouping_confidence,
         "grouping_reason": r.grouping_reason,
+        "monto_por_confirmar": amount_needs_confirmation(r),
+        "monto_no_coincide": amount_differs(r),
+        "monto_confirmado": amount_confirmed(r) and not r.amount_review.typed,
         "fields_locked": r.fields_locked,
         "error_message": r.error_message,
         "status_before_error": r.status_before_error.value if r.status_before_error else None,
@@ -345,6 +361,10 @@ def create_app(
     async def _upload_error(_: Request, exc: UploadError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(AmountNotConfirmedError)
+    async def _amount_not_confirmed(_: Request, exc: AmountNotConfirmedError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.exception_handler(CredentialStoreError)
     async def _keychain_error(_: Request, exc: CredentialStoreError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=503)
@@ -426,6 +446,11 @@ def create_app(
     def recompute_rendicion(rendicion_id: int) -> dict[str, Any]:
         """Discard manual tipo/fecha/monto and recompute them from the documents."""
         return view(service.recompute(rendicion_id))
+
+    @app.post("/api/rendiciones/{rendicion_id}/confirm-amount")
+    def confirm_amount(rendicion_id: int, payload: ConfirmAmountPayload) -> dict[str, Any]:
+        """Confirm a monto that may add up several boletas, needed to mark it ``lista``."""
+        return view(service.confirm_amount(rendicion_id, payload.monto))
 
     @app.put("/api/rendiciones/{rendicion_id}/grouping")
     def restore_grouping(rendicion_id: int, payload: RestoreGroupingPayload) -> dict[str, Any]:

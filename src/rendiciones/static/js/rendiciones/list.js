@@ -6,7 +6,7 @@ import { deleteRendiciones, mergeInto, moveDocs, readiness, setStatus } from "./
 import { drag } from "./dnd.js";
 import { clearAll, filterChips, renderActiveFilters, renderViewTabs, syncToolbar } from "./filters.js";
 import {
-  blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, providerOf, refresh, setQuery, state, subscribe,
+  amountWarning, blockers, currentView, DEFAULT_SORT, hasFacets, isEditable, needsAttention, providerOf, refresh, setQuery, state, subscribe,
   supportDocs, viewByKey, visibleItems,
 } from "./store.js";
 import { chooseFiles } from "./upload.js";
@@ -62,7 +62,7 @@ function header(shown) {
 
 function row(r) {
   const issues = blockers(r);
-  const attention = issues.length > 0 && r.status !== "lista";
+  const attention = needsAttention(r);
   const open = state.query.r === r.id;
   const selected = state.selected.has(r.id);
   const docs = supportDocs(r).length;
@@ -71,6 +71,7 @@ function row(r) {
   // The badge already says "Error": the line gives the reason instead, when there is one.
   if (r.status === "error") {
     if (r.error_message) sub.push(el("span", { class: "issue bad reason", title: r.error_message }, icon("alert"), el("span", {}, r.error_message)));
+    if (r.monto_por_confirmar) sub.push(el("span", { class: "issue amount" }, icon("alert"), amountWarning(r)));
   } else if (attention) {
     sub.push(el("span", { class: `issue ${issues[0].level}` }, icon("alert"), issues[0].text.replace(/:.*$/, ""),
       issues.length > 1 ? ` +${issues.length - 1}` : ""));
@@ -214,8 +215,8 @@ function renderBulkBar(shown) {
     el("div", { class: "bulk-actions" },
       bulkButton(ready.length && ready.length < picked.length ? `Marcar listas (${ready.length})` : "Marcar listas", "check", ready,
         "Solo se marcan borradores con tipo, fecha y monto", async () => {
-          await setStatus(ready, "lista");
-          if (skipped.length) toast(`Quedaron en borrador: ${skipped.join(", ")}`, "info");
+          const done = await setStatus(ready, "lista");
+          if (done.length && skipped.length) toast(`Quedaron en borrador: ${skipped.join(", ")}`, "info");
         }, "primary"),
       bulkButton("Volver a borrador", "pencil", back, "Solo para listas, rechazadas por Colmena o con error", () => setStatus(back, "borrador")),
       bulkButton("Unir en una rendición", "merge", canMerge ? picked.map((r) => r.id) : [],

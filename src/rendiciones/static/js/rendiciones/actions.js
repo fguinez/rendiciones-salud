@@ -1,8 +1,8 @@
 // Shared mutations: each refreshes the data and, when reversible, offers "Deshacer".
 
-import { api, fmtMoney, plural } from "../core.js";
+import { api, el, fmtMoney, plural } from "../core.js";
 import { announce, confirmDialog, toast } from "../feedback.js";
-import { missingFields, refresh, refreshOne, state, supportDocs } from "./store.js";
+import { amountWarning, missingFields, refresh, refreshOne, state, supportDocs } from "./store.js";
 
 const failed = (err) => toast("No se pudo completar: " + err.message, "error");
 
@@ -13,6 +13,7 @@ export async function moveDocs(docIds, target, { undo = true, message } = {}) {
   const origin = new Map(docIds.map((id) => [id, state.docOwner.get(id)]));
   const groupings = snapshotGroupings([...origin.values(), target]);
   let res;
+  const wasReady = state.byId.get(target)?.status === "lista";
   try {
     res = await api("POST", "/api/documents/move", { document_ids: docIds, rendicion_id: target });
   } catch (err) {
@@ -25,13 +26,14 @@ export async function moveDocs(docIds, target, { undo = true, message } = {}) {
     : `${docIds.length} documentos movidos a ${target == null ? "la nueva rendición " : ""}${targetName(res.rendicion_id)}`);
   announce(text);
   toast(text, { kind: "ok", action: undo ? { label: "Deshacer", run: () => restoreOwners(origin, groupings) } : null });
+  if (wasReady && demotedByAmount(target)) toast(`#${target} volvió a borrador porque hay que confirmar su monto`, "info");
   return res;
 }
 
-/** Documents and grouping of each rendición a move touches, so undo can put the grouping back. */
+/** What each rendición a move touches looked like, so undo can put its grouping and status back. */
 function snapshotGroupings(ids) {
   return [...new Set(ids)].map((id) => state.byId.get(id)).filter(Boolean).map((r) => ({
-    docIds: r.documents.map((d) => d.id), confidence: r.grouping_confidence, reason: r.grouping_reason,
+    id: r.id, status: r.status, docIds: r.documents.map((d) => d.id), confidence: r.grouping_confidence, reason: r.grouping_reason,
   }));
 }
 
@@ -48,6 +50,23 @@ async function restoreGroupings(groupings) {
   if (changed) await refresh();
 }
 
+/** Mark again as ``lista`` what the move sent back to borrador; returns the ids that could not be. */
+async function restoreReady(groupings) {
+  const left = [];
+  let changed = false;
+  for (const g of groupings) {
+    if (g.status !== "lista" || state.byId.get(g.id)?.status !== "borrador") continue;
+    try {
+      await api("POST", `/api/rendiciones/${g.id}/status`, { status: "lista" });
+      changed = true;
+    } catch {
+      left.push(`#${g.id}`);
+    }
+  }
+  if (changed) await refresh();
+  return left;
+}
+
 /** Put documents back where they were; owners that no longer exist become new rendiciones. */
 async function restoreOwners(origin, groupings = []) {
   const groups = new Map();
@@ -62,6 +81,8 @@ async function restoreOwners(origin, groupings = []) {
     await refresh(); // the next group may need to know which rendiciones survived
   }
   await restoreGroupings(groupings);
+  const left = await restoreReady(groupings);
+  if (left.length) toast(`Quedaron en borrador: ${left.join(", ")}`, "info");
   announce("Movimiento deshecho");
   toast("Listo, se deshizo el cambio", "ok");
 }
@@ -74,10 +95,62 @@ export async function mergeInto(targetId, sourceIds) {
   return moveDocs(docIds, targetId, { message: `${n} rendiciones unidas en #${targetId}` });
 }
 
+const demotedByAmount = (id) => state.byId.get(id)?.status === "borrador" && state.byId.get(id).monto_por_confirmar;
+const demotionReason = (id) => (demotedByAmount(id) ? "hay que confirmar su monto" : "le faltan datos");
+
+const BOLETAS = new Set(["boleta_electronica", "boleta_honorarios", "factura"]);
+
+function amountDetail(r) {
+  const boletas = supportDocs(r).filter((d) => BOLETAS.has(d.doc_type) && d.monto);
+  return el("li", {}, el("strong", {}, `#${r.id} · ${fmtMoney(r.monto)}`),
+    el("ul", {}, boletas.map((d) => el("li", {}, `${d.original_name} · ${fmtMoney(d.monto)}`))));
+}
+
+/** Record the monto on screen as checked; the server refuses it if it has changed since. */
+const postAmount = (r) => api("POST", `/api/rendiciones/${r.id}/confirm-amount`, { monto: r.monto });
+
+/** Ask about every monto that may add up several boletas; false when nothing should be marked. */
+async function confirmAmounts(ids) {
+  const doubtful = ids.map((id) => state.byId.get(id)).filter((r) => r?.monto_por_confirmar);
+  if (!doubtful.length) return true;
+  const one = doubtful.length === 1;
+  const ok = await confirmDialog({
+    title: one ? `¿Es correcto el monto de #${doubtful[0].id}?` : `¿Son correctos los montos de ${doubtful.length} rendiciones?`,
+    body: [
+      el("p", { class: "dialog-lead" }, one ? `${amountWarning(doubtful[0])}.` : "Estos montos pueden sumar más de una boleta o no coincidir con ellas."),
+      el("p", {}, "Revisa que no sea la misma boleta repetida ni boletas que van en rendiciones separadas."),
+      el("ul", { class: "dialog-list amounts" }, doubtful.map(amountDetail)),
+    ],
+    confirmLabel: ids.length === 1 ? "Confirmar y marcar lista" : "Confirmar y marcar listas", focusCancel: true,
+  });
+  if (!ok) return false;
+  try {
+    for (const r of doubtful) await postAmount(r);
+  } catch (err) {
+    failed(err);
+    await refresh();
+    return false;
+  }
+  return true;
+}
+
+export async function confirmAmount(r) {
+  try {
+    await postAmount(r);
+  } catch (err) {
+    failed(err);
+    await refresh();
+    return;
+  }
+  await refreshOne(r.id);
+  toast(`Monto de #${r.id} confirmado`, "ok");
+}
+
 const INVERSE = { lista: "borrador", borrador: "lista" };
 
 /** Change the status of several rendiciones, offering undo; returns the ids that changed. */
 export async function setStatus(ids, status, { message } = {}) {
+  if (status === "lista" && !(await confirmAmounts(ids))) return [];
   const before = new Map(ids.map((id) => [id, state.byId.get(id)?.status]));
   const done = [];
   const errors = [];
@@ -100,9 +173,17 @@ export async function setStatus(ids, status, { message } = {}) {
     action: reversible.length ? {
       label: "Deshacer",
       run: async () => {
-        for (const id of reversible) await api("POST", `/api/rendiciones/${id}/status`, { status: before.get(id) });
+        const left = [];
+        for (const id of reversible) {
+          try {
+            await api("POST", `/api/rendiciones/${id}/status`, { status: before.get(id) });
+          } catch (err) {
+            left.push(`#${id}: ${err.message}`);
+          }
+        }
         await refresh();
-        toast("Listo, se deshizo el cambio", "ok");
+        if (left.length) toast(`No se pudo deshacer ${left.join(" · ")}`, "error");
+        else toast("Listo, se deshizo el cambio", "ok");
       },
     } : null,
   });
@@ -177,7 +258,7 @@ export async function recompute(id) {
   }
   await refreshOne(id);
   if (before === "lista" && state.byId.get(id)?.status === "borrador") {
-    toast(`Valores recalculados. #${id} volvió a borrador porque le faltan datos`, "info");
+    toast(`Valores recalculados. #${id} volvió a borrador porque ${demotionReason(id)}`, "info");
   } else {
     toast("Valores recalculados desde los documentos", "ok");
   }
@@ -190,7 +271,7 @@ export async function patchDocument(doc, body) {
   await api("PATCH", `/api/documents/${doc.id}`, body);
   await refreshOne(rid);
   if (before === "lista" && state.byId.get(rid)?.status === "borrador") {
-    toast(`Documento editado. #${rid} volvió a borrador porque le faltan datos`, "info");
+    toast(`Documento editado. #${rid} volvió a borrador porque ${demotionReason(rid)}`, "info");
   } else {
     toast("Documento editado", "ok");
   }

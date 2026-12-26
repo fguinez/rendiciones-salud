@@ -20,7 +20,7 @@ from rendiciones.domain import (
     Status,
     TipoPrestacion,
 )
-from rendiciones.grouping import GroupItem, group_items, summarize
+from rendiciones.grouping import GroupItem, group_items, may_sum_boletas, summarize
 from rendiciones.recognition.base import Classifier, RecognitionInput
 from rendiciones.recognition.text import extract_text
 from rendiciones.storage import FileStore, UploadError, sanitize_filename, sanitize_relative_folder
@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 class NotEditableError(ValueError):
     """Raised when editing a rendición that already left borrador/lista."""
+
+
+class AmountNotConfirmedError(ValueError):
+    """Raised when a monto that may add up several boletas needs the user's confirmation."""
 
 
 @dataclass
@@ -75,6 +79,41 @@ def to_item(doc: DocumentView) -> GroupItem:
         monto=ex.monto,
         tipo_prestacion=ex.tipo_prestacion,
         rendicion_id=doc.rendicion_id,
+    )
+
+
+def _payment_ids(rendicion: RendicionView) -> frozenset[int]:
+    return frozenset(d.id for d in rendicion.support_documents if d.extraction.doc_type.is_payment)
+
+
+def amount_confirmed(rendicion: RendicionView) -> bool:
+    """Whether the user typed or confirmed this very monto for these very boletas."""
+    review = rendicion.amount_review
+    if review.document_ids is None:
+        return True
+    return review.confirmed_monto is not None and (
+        (review.confirmed_monto, review.document_ids) == (rendicion.monto, _payment_ids(rendicion))
+    )
+
+
+def amount_differs(rendicion: RendicionView) -> bool:
+    """Whether a typed monto is not what the documents add up to."""
+    items = [to_item(d) for d in rendicion.support_documents]
+    return rendicion.amount_review.typed and rendicion.monto != summarize(items).monto
+
+
+def amount_needs_confirmation(rendicion: RendicionView) -> bool:
+    """Whether nobody checked an unsent monto that is in doubt.
+
+    It may add up several boletas, or it was typed before the boletas changed.
+    """
+    status = rendicion.status
+    if status == Status.ERROR and rendicion.status_before_error is not None:
+        status = rendicion.status_before_error
+    if status not in EDITABLE_STATUSES or amount_confirmed(rendicion):
+        return False
+    return amount_differs(rendicion) or may_sum_boletas(
+        [to_item(d) for d in rendicion.support_documents], rendicion.monto
     )
 
 
@@ -180,11 +219,17 @@ class RendicionService:
         return result
 
     def refresh_summary(self, rendicion_id: int) -> None:
-        """Recompute fecha/monto/tipo from documents unless the user edited them."""
+        """Recompute fecha/monto/tipo from documents unless the user edited them.
+
+        Editing only tipo or fecha does not freeze the monto, or it would keep adding up
+        boletas that are no longer there.
+        """
         rendicion = self.repo.get_rendicion(rendicion_id)
-        if rendicion.fields_locked:
-            return
         summary = summarize([to_item(d) for d in rendicion.support_documents])
+        if rendicion.fields_locked:
+            if not rendicion.amount_review.typed:
+                self.repo.update_fields(rendicion_id, {"monto": summary.monto}, lock=False)
+            return
         self.repo.update_fields(
             rendicion_id,
             {
@@ -224,7 +269,10 @@ class RendicionService:
             if monto < 0:
                 raise ValueError("El monto no puede ser negativo")
             values["monto"] = monto
-        self.repo.update_fields(rendicion_id, values, lock=True)
+        seen = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
+        self.repo.update_fields(
+            rendicion_id, values, lock=True, detail=seen if monto is not None else None
+        )
         return self.repo.get_rendicion(rendicion_id)
 
     def recompute(self, rendicion_id: int) -> RendicionView:
@@ -233,6 +281,20 @@ class RendicionService:
         self.repo.unlock_fields(rendicion_id)
         self.refresh_summary(rendicion_id)
         self._demote_if_incomplete(rendicion_id, via="recalculado")
+        return self.repo.get_rendicion(rendicion_id)
+
+    def confirm_amount(self, rendicion_id: int, monto: int) -> RendicionView:
+        """Record that the user checked ``monto``, the one they saw, against the boletas."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.status != Status.ERROR:
+            self._require_editable(rendicion)
+        if rendicion.monto != monto:
+            raise AmountNotConfirmedError(
+                f"El monto de la rendición {rendicion_id} cambió: revísalo y vuelve a confirmarlo"
+            )
+        if amount_needs_confirmation(rendicion):
+            detail = {"monto": monto, "document_ids": sorted(_payment_ids(rendicion))}
+            self.repo.add_event(rendicion_id, "monto_confirmado", detail)
         return self.repo.get_rendicion(rendicion_id)
 
     def restore_grouping(self, rendicion_id: int, confidence: float, reason: str) -> RendicionView:
@@ -253,19 +315,31 @@ class RendicionService:
             self._require_editable(self.repo.get_rendicion(doc.rendicion_id))
         if not edit.sent:
             return doc
+        before = self._documents_sum(doc.rendicion_id)
         self.repo.update_document_fields(doc_id, edit)
         if doc.rendicion_id is not None:
-            self.repo.add_event(
-                doc.rendicion_id,
-                "documento_editado",
-                {"document_id": doc_id, "fields": sorted(edit.sent)},
-            )
+            after = self._documents_sum(doc.rendicion_id)
+            detail = {
+                "document_id": doc_id,
+                "fields": sorted(edit.sent),
+                "sum_changed": after is not None and after != before,
+            }
+            self.repo.add_event(doc.rendicion_id, "documento_editado", detail)
             self.refresh_summary(doc.rendicion_id)
             self._demote_if_incomplete(doc.rendicion_id, via="documento_editado")
         return self.repo.get_document(doc_id)
 
+    def _documents_sum(self, rendicion_id: int | None) -> int | None:
+        if rendicion_id is None:
+            return None
+        documents = self.repo.get_rendicion(rendicion_id).support_documents
+        return summarize([to_item(d) for d in documents]).monto
+
     def _demote_if_incomplete(self, rendicion_id: int, *, via: str) -> None:
-        """Send a lista rendición back to borrador when it lost tipo, fecha or monto."""
+        """Send a lista rendición back to borrador when it lost tipo, fecha or monto.
+
+        Also when its monto became one that needs the user's confirmation.
+        """
         rendicion = self.repo.get_rendicion(rendicion_id)
         if rendicion.status != Status.LISTA:
             return
@@ -281,6 +355,13 @@ class RendicionService:
                 Status.BORRADOR,
                 kind="estado",
                 detail={"via": via, "missing": missing},
+            )
+        elif amount_needs_confirmation(rendicion):
+            self.repo.transition(
+                rendicion_id,
+                Status.BORRADOR,
+                kind="estado",
+                detail={"via": via, "monto_por_confirmar": True},
             )
 
     def move_document(self, doc_id: int, target_rendicion_id: int | None) -> RendicionView:
@@ -321,6 +402,7 @@ class RendicionService:
             removed = [d.id for d in moved if d.rendicion_id == source_id]
             if self._after_removal(source_id, removed):
                 result.deleted_rendiciones.append(source_id)
+        self._demote_if_incomplete(target_rendicion_id, via="documento_movido")
         return result
 
     def _after_removal(self, rendicion_id: int, doc_ids: list[int]) -> bool:
@@ -363,7 +445,22 @@ class RendicionService:
         if target == Status.ERROR:
             updates["error_message"] = (error_message or "Error sin detalle")[:500]
         return self.repo.transition(
-            rendicion_id, target, kind="estado", detail={"via": "api"}, updates=updates
+            rendicion_id,
+            target,
+            kind="estado",
+            detail={"via": "api"},
+            updates=updates,
+            guard=self._require_confirmed_amount if target == Status.LISTA else None,
+        )
+
+    def _require_confirmed_amount(self, rendicion: RendicionView) -> None:
+        if not amount_needs_confirmation(rendicion):
+            return
+        differs = amount_differs(rendicion)
+        problem = "no coincide con las boletas" if differs else "puede sumar más de una boleta"
+        raise AmountNotConfirmedError(
+            f"El monto de la rendición {rendicion.id} {problem}: "
+            "confírmalo o corrígelo antes de marcarla como lista"
         )
 
     def attach_file(
@@ -458,4 +555,7 @@ class RendicionService:
             self.repo.add_event(
                 rendicion_id, "documento_adjuntado", {"document_id": doc_id, "role": role.value}
             )
+        if rendicion.status in EDITABLE_STATUSES:
+            self.refresh_summary(rendicion_id)
+            self._demote_if_incomplete(rendicion_id, via="documento_adjuntado")
         return self.repo.get_document(doc_id), before

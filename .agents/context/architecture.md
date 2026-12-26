@@ -16,7 +16,10 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
 3. **Grouping** (`grouping.py`): union-find over documents linked by same folio,
    provider + date, folder and orden↔boleta proximity; each group becomes a rendición in
    `borrador` with a confidence and reason.
-4. The user reviews/edits in the UI and marks it `lista`.
+4. The user reviews/edits in the UI and marks it `lista`. A monto that may add up several boletas
+   (`grouping.may_sum_boletas`) must be confirmed first: `services.set_status` refuses it, and the
+   confirmation lives in the `events` table (`monto_confirmado`, or `editada` when typed) and is
+   void once the boletas change. `submit_ready` skips a `lista` that still needs it (`unconfirmed`).
 5. **Pipeline** (`pipeline.py`, `Pipeline.run_once`): submits `lista` rendiciones to
    Colmena, polls, downloads and attaches the comprobante de bonificación on approval,
    submits to Chubb, polls, fetches Chubb's liquidación, and runs the bank checks. Which

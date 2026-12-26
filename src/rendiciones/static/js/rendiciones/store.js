@@ -6,6 +6,9 @@ export const EDITABLE = new Set(["borrador", "lista"]);
 // Grouping scores: 0.95 folio, 0.85 RUT+fecha, 0.75 carpeta, 0.7 orden↔boleta same day, 0.6 otherwise.
 export const LOW_GROUPING = 0.7;
 export const LOW_DOC = 0.7;
+/** Why the monto needs a person to confirm it. */
+export const amountWarning = (r) => (r.monto_no_coincide
+  ? "El monto escrito no coincide con las boletas" : "El monto puede sumar más de una boleta");
 
 export const state = {
   items: [],
@@ -90,9 +93,10 @@ export function blockers(r) {
   if (r.status === "error") out.push({ level: "bad", text: r.error_message ? `Error: ${r.error_message}` : "Falló el último intento" });
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
+  if (r.monto_por_confirmar) out.push({ level: "amount", text: amountWarning(r) });
   if (r.status === "borrador") {
     for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}` });
-    if (r.grouping_confidence < LOW_GROUPING) {
+    if (lowGrouping(r) && !r.monto_por_confirmar) {
       out.push({ level: "warn", text: `Confianza baja de agrupación (${Math.round(r.grouping_confidence * 100)}%): ${r.grouping_reason}` });
     }
   }
@@ -114,8 +118,14 @@ function finished(r) {
   return !(r.progress || []).some((n) => n.in_workflow && ACTIVE_NODE.has(n.state));
 }
 
+/** Whether the grouping deserves a look; confirming the monto already settles it. */
+export const lowGrouping = (r) => r.grouping_confidence < LOW_GROUPING && !r.monto_confirmado;
+
+/** Something to review; once ``lista``, only a monto nobody confirmed. */
+export const needsAttention = (r) => (r.status === "lista" ? r.monto_por_confirmar : blockers(r).length > 0);
+
 export const VIEWS = [
-  { key: "atencion", label: "Requiere atención", short: "Atención", test: (r) => blockers(r).length > 0 && r.status !== "lista" },
+  { key: "atencion", label: "Requiere atención", short: "Atención", test: needsAttention },
   { key: "borradores", label: "Borradores", short: "Borradores", test: (r) => r.status === "borrador" },
   { key: "listas", label: "Listas para enviar", short: "Listas", test: (r) => r.status === "lista" },
   { key: "curso", label: "En curso", short: "En curso", test: (r) => SENT.has(r.status) || (r.status.endsWith("_aprobada") && !finished(r)) },

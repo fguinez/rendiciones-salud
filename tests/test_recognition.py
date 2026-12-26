@@ -519,7 +519,7 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Mi total: 45012", "Total $ 28.000"], 28000),
         (["Consulta $ 40.000", "Total 28000"], 28000),
         (["Subtotal 40000", "Descuento 12000", "Total 28000"], 28000),
-        (["Subtotal 40000", "Total a pagar 28000"], None),
+        (["Subtotal 40000", "Total a pagar 28000"], 28000),
         (["Consulta $ 28.000", "Puntos total: 1200"], 28000),
         (["Precio Descuento Total $ 40.000 $ 12.000 $ 28.000"], 28000),
         (["Total $ 990 105 puntos"], None),
@@ -539,6 +539,31 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Monto exento a pagar $ 28.O00", "Total ahorro $ 5.000"], None),
         (["Total neto $ 23.529", "Total $ 28.O00"], None),
         (["Monto exento $ 5.000", "Monto afecto $ 23.O00"], None),
+        (["Monto neto $ 23.5Z9", "Monto total 28000"], 28000),
+        (["Monto neto $ 19.328", "Monto exento $ 5.000", "Total 28000"], 28000),
+        (["Monto neto $ 19.3Z8", "Monto exento $ 5.000", "Total 28000"], 28000),
+        (["Monto neto $ 19.328", "IVA $ 3.672", "Monto exento $ 5.000"], None),
+        (["Monto neto $ 23.5Z9", "Total 28000", "Total ahorro $ 5.000"], None),
+        (["Monto exento $ 28.000"], 28000),
+        (["Monto neto $ 28.000", "Servicio de Impuestos Internos"], 28000),
+        (["Monto neto $ 23.529", "IVA $ 4.471", "Bonificación $ 10.000"], None),
+        (["Total 2026", "Consulta $ 40.000", "Bonificación $ 28.000"], None),
+        (["Consulta $ 40.000", "Abono $ 30.000", "A pagar 10000"], None),
+        (["Consulta $ 40.000", "Copago $ 12.000", "Total a pagar 12000"], None),
+        (["Consulta $ 40.000", "Aporte Isapre $ 30.000", "Total a pagar 10000"], None),
+        (["Consulta $ 40.000", "A pagar 10000"], None),
+        (["Consulta $ 40.000", "Total a pagar 10000"], None),
+        (["Convenio Isapre", "Consulta $ 40.000", "A pagar 10000"], None),
+        (["Consulta $ 40.000 Bonificación $ 28.000 Copago $ 12.000"], 40000),
+        (["Valor $ 40.000 Bonificación $ 10.000", "A pagar 30000"], None),
+        (["Total 2026", "Consulta $ 40.000", "A pagar 10000"], None),
+        (["Consulta $ 40.000", "Descuento $ 12.000", "A pagar 28000"], 28000),
+        (["Monto neto $ 23.529", "IVA $ 4.471", "Bonificación $ 25.000"], None),
+        (["Total 2026", "Bonificación $ 28.000"], None),
+        (["Bonificación $ 28.000", "A pagar 12000"], None),
+        (["Bonificación $ 28.000", "Copago $ 12.000"], None),
+        (["Neto $ 23.5Z9", "Consulta $ 40.000", "A pagar 10000"], None),
+        (["Monto neto $ 0", "IVA $ 0", "Monto exento $ 28.000"], 28000),
     ],
 )
 def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
@@ -548,6 +573,59 @@ def test_extract_amount_is_never_truncated(lines: list[str], expected: int | Non
     total, _ = extract_amount(norm_lines, DocType.BOLETA_ELECTRONICA)
 
     assert total == expected
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["Monto neto $ 23.529", "IVA $ 4.471", "Total 28000"], 28000),
+        (["Neto $ 23.529", "IVA 19% $ 4.471", "Total $ 28.000"], 28000),
+        (["Monto neto $ 23.529", "IVA $ 4.471"], None),
+        (["Consulta $ 20.000", "Examen $ 8.000", "Total 28000.-"], 28000),
+        (["Consulta $ 20.000", "Examen $ 8.000", "Total a pagar 28000"], 28000),
+        (["Consulta $ 20.000", "Examen $ 8.000", "Total 28.000.-"], 28000),
+        (["Total 2026", "$ 28.000"], 28000),
+        (["Total 2026", "Descuento $ 12.000", "Consulta $ 40.000"], None),
+        (["Total 2026"], None),
+        (["Consulta $ 28.000", "Neto $ 23.529", "19% IVA $ 4.471"], 28000),
+        (["Neto $ 23.529", "Impuesto (19%) $ 4.471"], None),
+        (["Neto $ 28.000", "IVA $ 0"], 28000),
+        (["Total 2050", "Efectivo $ 5.000", "Vuelto $ 2.950"], None),
+        (["Examen $ 3.000", "Dcto. $ 950", "Total 2050"], None),
+        (["Total 28.000.- Efectivo 30.000.-"], None),
+    ],
+)
+def test_extract_amount_ignores_net_amounts_and_years(
+    lines: list[str], expected: int | None
+) -> None:
+    """The total beats net amounts, priced lines and years; when in doubt there is no monto."""
+    norm_lines = [normalize_text(line) for line in lines]
+
+    monto, _ = extract_amount(norm_lines, DocType.BOLETA_ELECTRONICA)
+
+    assert monto == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("BOLETA ELECTRÓNICA (39) N° 4501", "4501"),
+        ("BOLETA NO AFECTA O EXENTA ELECTRÓNICA (41) N° 4501", "4501"),
+        ("FACTURA ELECTRÓNICA (33)\nN° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA (N° 39)", "39"),
+        ("DETALLE FACTURA ELECTRÓNICA (33) N° 77\nBOLETA ELECTRÓNICA N° 4501", None),
+        ("BOLETA ELECTRÓNICA (39)\nN° 80 DEL 22-08-2014", None),
+        ("BOLETA ELECTRÓNICA (39)", None),
+        ("BOLETA ELECTRÓNICA N° (39)", None),
+    ],
+)
+def test_rules_folio_skips_the_sii_code(title: str, expected: str | None) -> None:
+    """The SII document code beside the title neither hides the folio nor becomes it."""
+    text = f"CLÍNICA DEMO\nRUT: 77.654.321-7\n{title}\nTOTAL $ 28.000"
+
+    result = extract_from_text(text)
+
+    assert result.folio == expected
 
 
 def test_extract_amount_honorarios_and_retention_on_one_line() -> None:
