@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import threading
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import PdfFactory, fixture_text, render_pdf
+from rendiciones import batches, domain
 from rendiciones.config import Settings
 from rendiciones.db import Repository, utcnow
 from rendiciones.domain import DocRole, DocType, DocumentEdit, Status, TipoPrestacion
@@ -42,6 +44,170 @@ def test_ingest_duplicate(service: RendicionService, pdf_of: PdfFactory) -> None
 
     assert second.duplicate
     assert second.document_id == first.document_id
+
+
+def test_reuploaded_orphan_is_grouped_with_the_new_batch(
+    service: RendicionService,
+    ingest: Callable[..., int],
+    pdf_of: PdfFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document whose batch was never grouped joins the batch that uploads it again."""
+    monkeypatch.setattr(batches, "IDLE_SECONDS", 0)
+    orphan = ingest("boleta_laboratorio", batch="b1")
+    other_orphan = ingest("factura_lentes", batch="b1")
+
+    again = service.ingest(io.BytesIO(pdf_of("boleta_laboratorio")), "copia.pdf", None, "b2")
+    orden = ingest("orden_medica", batch="b2")
+    grouping = service.group_pending("b2")
+
+    assert again.duplicate
+    assert again.adopted
+    docs = service.repo.get_rendicion(grouping.created[0]).documents
+    assert {d.id for d in docs} == {orphan, orden}
+    assert service.repo.get_document(other_orphan).rendicion_id is None
+
+
+def test_duplicate_in_a_rendicion_is_not_moved(
+    service: RendicionService,
+    ingest: Callable[..., int],
+    pdf_of: PdfFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uploading a file that already has a rendición leaves it where it was."""
+    monkeypatch.setattr(batches, "IDLE_SECONDS", 0)
+    doc_id = ingest("receta", batch="b1")
+    rid = service.group_pending("b1").created[0]
+
+    again = service.ingest(io.BytesIO(pdf_of("receta")), "copia.pdf", None, "b2")
+    grouping = service.group_pending("b2")
+
+    assert (again.duplicate, again.adopted, again.rendicion_id) == (True, False, rid)
+    assert grouping.created == grouping.extended == []
+    assert service.repo.get_document(doc_id).rendicion_id == rid
+
+
+@pytest.mark.parametrize(("idle_seconds", "running"), [(0, True), (float("inf"), False)])
+def test_duplicate_of_a_batch_in_use_is_not_adopted(
+    service: RendicionService,
+    ingest: Callable[..., int],
+    pdf_of: PdfFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    idle_seconds: float,
+    running: bool,
+) -> None:
+    """A batch with a request running, or one just answered, keeps its documents."""
+    monkeypatch.setattr(batches, "IDLE_SECONDS", idle_seconds)
+    doc_id = ingest("receta", batch="b1")
+
+    with service.batches.track("b1" if running else None):
+        again = service.ingest(io.BytesIO(pdf_of("receta")), "copia.pdf", None, "b2")
+    other = service.group_pending("b2")
+    own = service.group_pending("b1")
+
+    assert (again.duplicate, again.adopted) == (True, False)
+    assert other.created == []
+    assert service.repo.get_document(doc_id).rendicion_id == own.created[0]
+
+
+def test_duplicate_in_the_same_batch_is_reported_as_adopted(
+    service: RendicionService, ingest: Callable[..., int], pdf_of: PdfFactory
+) -> None:
+    """Retrying a file that was stored tells the UI that its own batch still has to group it."""
+    ingest("receta", batch="b1")
+
+    again = service.ingest(io.BytesIO(pdf_of("receta")), "receta.pdf", None, "b1")
+
+    assert again.adopted
+
+
+def test_adopt_document_ignores_a_stale_read(
+    service: RendicionService, ingest: Callable[..., int]
+) -> None:
+    """Only one of two batches that read the same orphan gets it."""
+    orphan = service.repo.get_document(ingest("receta", batch="b1"))
+
+    adopted = [service.repo.adopt_document(orphan, batch, "") for batch in ("b2", "b3")]
+
+    assert adopted == [True, False]
+    assert service.repo.get_document(orphan.id).batch_id == "b2"
+
+
+def test_adopt_document_ignores_one_grouped_after_the_read(
+    service: RendicionService, ingest: Callable[..., int]
+) -> None:
+    """A document that got a rendición since it was read stays in its batch."""
+    orphan = service.repo.get_document(ingest("receta", batch="b1"))
+    service.group_pending("b1")
+
+    adopted = service.repo.adopt_document(orphan, "b2", "")
+
+    assert not adopted
+
+
+@pytest.mark.parametrize(("path", "folder"), [("Nueva/a.pdf", "Nueva"), (None, "Vieja")])
+def test_adopted_document_takes_the_new_folder(
+    service: RendicionService,
+    ingest: Callable[..., int],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str | None,
+    folder: str,
+) -> None:
+    """Grouping by folder uses where the file was uploaded last, if it came in a folder."""
+    monkeypatch.setattr(batches, "IDLE_SECONDS", 0)
+    doc_id = ingest("receta", "Vieja/a.pdf", batch="b1")
+
+    ingest("receta", path, batch="b2")
+
+    assert service.repo.get_document(doc_id).folder == folder
+
+
+def test_batch_being_grouped_is_in_use(
+    service: RendicionService, ingest: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document cannot be adopted while its own batch is being grouped."""
+    monkeypatch.setattr(batches, "IDLE_SECONDS", 0)
+    ingest("receta", batch="b1")
+    read_pending = service.repo.ungrouped_documents
+    adopted: list[bool] = []
+
+    def read_while_reuploaded(batch_id: str | None = None) -> list[domain.DocumentView]:
+        pending = read_pending(batch_id)
+        again = service.ingest(io.BytesIO(pending[0].path.read_bytes()), "a.pdf", None, "b2")
+        adopted.append(again.adopted)
+        return pending
+
+    monkeypatch.setattr(service.repo, "ungrouped_documents", read_while_reuploaded)
+    grouping = service.group_pending("b1")
+
+    assert adopted == [False]
+    assert len(grouping.created) == 1
+
+
+def test_simultaneous_groupings_of_a_batch_leave_no_empty_rendicion(
+    service: RendicionService, ingest: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two group requests for one batch, as from two quick retries, group it once."""
+    doc_id = ingest("receta", batch="b1")
+    read_pending = service.repo.ungrouped_documents
+    rival = threading.Thread(target=service.group_pending, args=("b1",))
+    rival_read = threading.Event()
+
+    def read_while_rival_groups(batch_id: str | None = None) -> list[domain.DocumentView]:
+        pending = read_pending(batch_id)
+        if threading.current_thread() is rival:
+            rival_read.set()
+        else:
+            rival.start()
+            rival_read.wait(timeout=0.3)
+        return pending
+
+    monkeypatch.setattr(service.repo, "ungrouped_documents", read_while_rival_groups)
+    grouping = service.group_pending("b1")
+    rival.join()
+
+    assert [r.id for r in service.repo.list_rendiciones()] == grouping.created
+    assert service.repo.get_document(doc_id).rendicion_id == grouping.created[0]
 
 
 def test_group_pending_builds_rendiciones(

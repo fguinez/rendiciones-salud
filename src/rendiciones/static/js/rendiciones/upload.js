@@ -70,14 +70,21 @@ function paintRow(session, row) {
     const rid = row.res.rendicion_id;
     s.replaceChildren(icon("file", "warn"), rid
       ? el("button", { class: "link-button", type: "button", onclick: () => setQuery({ r: rid }, { push: true }) }, `Ya estaba en #${rid}`)
-      : "Ya estaba subido");
+      : "Ya estaba subido; incluido en esta subida");
+  } else if (row.state === "held") {
+    s.replaceChildren(icon("alert", "warn"),
+      el("span", { class: "up-error" }, "Ya estaba en otra subida reciente. Si no aparece agrupado, reintenta en un minuto"),
+      retryButton(session, row));
   } else if (row.state === "skipped") {
     s.replaceChildren(icon("x", "bad"), "Formato no compatible (usa PDF, JPG, PNG, HEIC o WEBP)");
   } else {
     s.replaceChildren(icon("alert", "bad"), el("span", { class: "up-error" }, row.error),
-      el("button", { class: "button ghost small", type: "button", onclick: () => retry(session, row) }, icon("refresh"), "Reintentar"));
+      retryButton(session, row));
   }
 }
+
+const retryButton = (session, row) =>
+  el("button", { class: "button ghost small", type: "button", onclick: () => retry(session, row) }, icon("refresh"), "Reintentar");
 
 function uploadOne(session, row) {
   row.state = "uploading";
@@ -105,8 +112,9 @@ function uploadOne(session, row) {
         row.state = "err";
         row.error = res.error || "No se pudo leer el archivo";
       } else {
-        row.state = res.duplicate ? "dup" : "ok";
-        if (!res.duplicate) session.docIds.add(res.document_id);
+        // held: another batch still in use keeps the document, so this one will not group it
+        row.state = !res.duplicate ? "ok" : res.adopted || res.rendicion_id ? "dup" : "held";
+        if (!res.duplicate || res.adopted) session.docIds.add(res.document_id);
       }
       row.update();
       paintSession(session);
@@ -141,7 +149,7 @@ function newSession(items) {
 
 function counts(session) {
   const by = (s) => session.rows.filter((r) => r.state === s).length;
-  return { ok: by("ok"), dup: by("dup"), err: by("err"), skipped: by("skipped"), total: session.rows.length };
+  return { ok: by("ok"), dup: by("dup"), held: by("held"), err: by("err"), skipped: by("skipped"), total: session.rows.length };
 }
 
 function paintSession(session) {
@@ -151,6 +159,7 @@ function paintSession(session) {
   const title = session.phase === "uploading" ? `Subiendo ${plural(c.total, "archivo", "archivos")} · ${done} de ${c.total}`
     : session.phase === "grouping" ? "Agrupando documentos…"
       : [c.ok && plural(c.ok, "subido", "subidos"), c.dup && plural(c.dup, "duplicado", "duplicados"),
+        c.held && `${c.held} en otra subida`,
         c.err && `${c.err} con error`, c.skipped && plural(c.skipped, "omitido", "omitidos")].filter(Boolean).join(" · ") || "Nada nuevo";
   const groups = session.grouping.created.length + session.grouping.extended.length;
   const detail = !busy && groups ? [
@@ -172,7 +181,7 @@ function paintSession(session) {
     }, icon("x")));
   }
   session.head.replaceChildren(
-    el("span", { class: `up-head-icon${busy ? " busy" : c.err ? " bad" : " ok"}` }, busy ? el("span", { class: "spinner" }) : icon(c.err ? "alert" : "check")),
+    el("span", { class: `up-head-icon${busy ? " busy" : c.err ? " bad" : c.held ? " warn" : " ok"}` }, busy ? el("span", { class: "spinner" }) : icon(c.err || c.held ? "alert" : "check")),
     el("div", { class: "up-head-text", role: "status" }, el("strong", {}, busy ? title : `Listo: ${title}`), detail ? el("span", { class: "muted" }, detail) : null),
     el("div", { class: "up-head-actions" }, actions));
   session.node.classList.toggle("collapsed", !busy && !session.expanded);
@@ -181,16 +190,19 @@ function paintSession(session) {
 async function group(session) {
   session.phase = "grouping";
   paintSession(session);
+  let grouped = true;
   try {
     const g = await api("POST", `/api/batches/${session.batchId}/group`);
     session.grouping.created.push(...g.created);
     session.grouping.extended.push(...g.extended);
   } catch (err) {
+    grouped = false;
     toast("Se subieron, pero no se pudieron agrupar: " + err.message, "error");
   }
   session.phase = "done";
   await refresh();
   paintSession(session);
+  return grouped;
 }
 
 function review(session) {
@@ -216,8 +228,7 @@ async function uploadAll(items) {
 
 async function retry(session, row) {
   await uploadOne(session, row);
-  if (row.state === "ok") {
-    await group(session);
+  if ((row.state === "ok" || row.res?.adopted) && await group(session)) {
     toast("Archivo subido y agrupado", { kind: "ok", action: { label: "Revisar", run: () => review(session) } });
   }
 }

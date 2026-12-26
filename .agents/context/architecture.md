@@ -52,6 +52,7 @@ continúa).
 | `config.py` | `Settings.from_env` (`RENDICIONES_DATA_DIR`, `RENDICIONES_PORT`), private `data/` setup |
 | `services.py` | Facade used by API and CLI: ingest, group, edit, move, delete, status |
 | `db.py` | `Repository` over SQLite: `rendiciones`, `documents`, `events`, `submission_markers`, `bank_payments` |
+| `batches.py` | In-memory activity per upload batch, so an upload adopts orphans but never takes documents from a batch in use |
 | `runner.py` | UI-started pipeline passes in a background thread; picks portal and bank clients |
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |

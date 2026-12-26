@@ -150,6 +150,14 @@ class NotFoundError(LookupError):
     """Raised when a rendición or document does not exist."""
 
 
+class DuplicateDocumentError(ValueError):
+    """Raised when inserting a file whose digest is already stored."""
+
+    def __init__(self, existing: DocumentView) -> None:
+        super().__init__(f"document {existing.id} already has this digest")
+        self.existing = existing
+
+
 def utcnow() -> datetime:
     """Current UTC time (seconds precision)."""
     return datetime.now(UTC).replace(microsecond=0)
@@ -215,7 +223,11 @@ class Repository:
         rendicion_id: int | None = None,
         role: DocRole = DocRole.SOPORTE,
     ) -> int:
-        """Insert a document and return its id."""
+        """Insert a document and return its id.
+
+        Raises DuplicateDocumentError if the digest is already stored, e.g. by a
+        simultaneous upload of the same file.
+        """
         ex = extraction
         with self.connect() as conn:
             cur = conn.execute(
@@ -223,7 +235,8 @@ class Repository:
                     stored_path, mime, size, role, doc_type, provider_name, provider_rut,
                     patient_rut, fecha, monto, folio, tipo_prestacion, confidence, classifier,
                     extras_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sha256) DO NOTHING""",
                 (
                     rendicion_id,
                     batch_id,
@@ -248,6 +261,9 @@ class Repository:
                     utcnow().isoformat(),
                 ),
             )
+            if cur.rowcount == 0:
+                row = conn.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+                raise DuplicateDocumentError(self._doc(row))
             return int(cur.lastrowid or 0)
 
     def get_document(self, doc_id: int) -> DocumentView:
@@ -268,6 +284,19 @@ class Repository:
         with self.connect() as conn:
             rows = conn.execute(query + " ORDER BY id", params).fetchall()
         return [self._doc(r) for r in rows]
+
+    def adopt_document(self, doc: DocumentView, batch_id: str, folder: str) -> bool:
+        """Move an ungrouped document to another batch; False if it changed since read.
+
+        ``folder`` replaces the stored one unless empty, because grouping uses it.
+        """
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE documents SET batch_id = ?, folder = ? WHERE id = ? AND batch_id IS ? "
+                "AND rendicion_id IS NULL AND role = 'soporte'",
+                (batch_id, folder or doc.folder, doc.id, doc.batch_id),
+            )
+        return cur.rowcount == 1
 
     def documents_of(self, rendicion_ids: Sequence[int]) -> list[DocumentView]:
         """All documents belonging to the given rendiciones."""
@@ -737,6 +766,7 @@ class Repository:
             extraction=extraction,
             created_at=datetime.fromisoformat(row["created_at"]),
             edited_fields=frozenset(json.loads(row["edited_fields_json"])),
+            batch_id=row["batch_id"],
         )
 
     @staticmethod
