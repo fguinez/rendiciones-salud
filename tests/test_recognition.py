@@ -539,6 +539,13 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Monto exento a pagar $ 28.O00", "Total ahorro $ 5.000"], None),
         (["Total neto $ 23.529", "Total $ 28.O00"], None),
         (["Monto exento $ 5.000", "Monto afecto $ 23.O00"], None),
+        (["Monto neto $ 23.5Z9", "Monto total 28000"], 28000),
+        (["Monto neto $ 19.328", "Monto exento $ 5.000", "Total 28000"], 28000),
+        (["Monto neto $ 19.3Z8", "Monto exento $ 5.000", "Total 28000"], 28000),
+        (["Monto neto $ 19.328", "IVA $ 3.672", "Monto exento $ 5.000"], None),
+        (["Monto neto $ 23.5Z9", "Total 28000", "Total ahorro $ 5.000"], None),
+        (["Monto exento $ 28.000"], 28000),
+        (["Monto neto $ 0", "IVA $ 0", "Monto exento $ 28.000"], 28000),
     ],
 )
 def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
