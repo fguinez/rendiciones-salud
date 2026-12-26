@@ -545,6 +545,11 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
         (["Monto neto $ 19.328", "IVA $ 3.672", "Monto exento $ 5.000"], None),
         (["Monto neto $ 23.5Z9", "Total 28000", "Total ahorro $ 5.000"], None),
         (["Monto exento $ 28.000"], 28000),
+        (["Monto neto $ 28.000", "Servicio de Impuestos Internos"], 28000),
+        (["Monto neto $ 23.529", "IVA $ 4.471", "Bonificación $ 10.000"], None),
+        (["Total 2026", "Consulta $ 40.000", "Bonificación $ 28.000"], None),
+        (["Consulta $ 40.000", "Abono $ 30.000", "A pagar 10000"], None),
+        (["Consulta $ 40.000", "Copago $ 12.000", "Total a pagar 12000"], None),
         (["Monto neto $ 0", "IVA $ 0", "Monto exento $ 28.000"], 28000),
     ],
 )

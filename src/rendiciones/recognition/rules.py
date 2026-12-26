@@ -281,13 +281,15 @@ PLAIN_AMOUNT_RE = re.compile(r"(?<![\d.,])\d{4,7}(?=\s*(?:[.,]?-+)?\s*$)")
 # A tax listed apart, unless it is zero or exempt.
 TAX_RE = re.compile(
     r"^(?!.*(?:EXENT|(?<![\d.,])0\s*%?\s*$)).*"
-    r"(?<![A-Z])(?:I\.?V\.?A(?![A-Z])(?!\W*INC)|IMPUESTO|IMPTO)"
+    r"(?<![A-Z])(?:I\.?V\.?A(?![A-Z])(?!\W*INC)|IMPUESTO(?!S?\s+INTERNOS)|IMPTO)"
 )
 ZERO_RE = re.compile(r"(?<![\d.,])0\s*$")
 # Money on the page that is not the price: cash, change, points and discounts.
 NOT_THE_PRICE_RE = re.compile(
     r"EFECTIVO|VUELTO|PUNTOS|DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO|\$\s*-|-\s*\$"
 )
+# With these, "A PAGAR" is what is left to pay, not the price.
+PARTLY_PAID_RE = re.compile(r"(?<![A-Z])(?:ABONO|COPAGO|BONIFICA|SALDO|ANTICIPO)")
 UNPARSED_DIGITS_RE = re.compile(r"(?<![\d.,])(?!20\d\d(?!\d))\d{4,}[^\w)]*$")
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 FINAL_TOTAL_RE = re.compile(r"^\W*(?:MONTO\s+)?TOTAL(?:\s+A PAGAR)?[\s:$]*[\d.,]+\W*$")
@@ -501,7 +503,8 @@ def _fallback_total(
     largest = max(every, default=0)
     readable = [p for p in plain if not _looks_like_year(p) or p in every or 0 < largest <= p]
     if readable:
-        return max(readable)
+        partly_paid = largest > max(readable) and any(PARTLY_PAID_RE.search(li) for li in lines)
+        return None if partly_paid else max(readable)
     net = max(before_tax, default=0)
     if net and largest <= net:
         return None if has_tax else net
@@ -610,10 +613,7 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         total = _fallback_total(lines, plain, [], [], has_tax)
     else:
         total = _fallback_total(lines, plain, every, before_tax, has_tax)
-    bonificado = max(bonif) if bonif else None
-    if doc_type != DocType.COMPROBANTE_BONIFICACION and bonificado and not total:
-        total = bonificado
-    return total, bonificado
+    return total, max(bonif, default=None)
 
 
 def extract_glosa(original_lines: list[str], norm_lines: list[str]) -> str | None:
@@ -671,7 +671,7 @@ def extract_folio(norm: str, doc_type: DocType) -> str | None:
     A boleta never takes the number of another document it mentions ("Pago de factura N° 1"),
     and when a bare "N°" under its title disagrees with a later label, neither is used.
     """
-    norm = re.sub(r"[^\S\n]+", " ", norm)
+    norm = re.sub(r"\n\s*\n", "\n\n", re.sub(r"[^\S\n]+", " ", norm))
     is_payment = doc_type in PAYMENT_TYPES
     labelled = [m for m in LABELLED_FOLIO_RE.finditer(norm) if not _is_row_below(norm, m)]
     if is_payment:
