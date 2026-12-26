@@ -41,10 +41,10 @@ from rendiciones.automation.browser.common import (
     MARKER_FINAL_CLICK,
     SubmissionLedger,
     private_tmpdir,
+    refuse_if_already_sent,
     resend_hint,
     stamp,
     take_screenshot,
-    unrejected_request_error,
 )
 from rendiciones.automation.browser.files import UploadFile, prepare_colmena
 from rendiciones.automation.browser.mappings import (
@@ -371,7 +371,12 @@ class ColmenaBrowserClient:
                 self._accept_terms(page)
                 send = page.locator(ColmenaSel.boton("Continuar")).first
                 self._check_clickable(send)
-                self.ledger.set_marker(rendicion.id, PORTAL, MARKER_FINAL_CLICK)
+                self.ledger.set_marker(
+                    rendicion.id,
+                    PORTAL,
+                    MARKER_FINAL_CLICK,
+                    sha256s=[d.sha256 for d in rendicion.documents],
+                )
                 send.click()
                 excedentes = self._finish(page)
                 request_id = self._read_request_id(page)
@@ -415,8 +420,8 @@ class ColmenaBrowserClient:
     ) -> SubmissionResult | None:
         """Never double-submit: honour an existing marker and look for an earlier request.
 
-        The rendición's own request only lets it through once Colmena shows it rejected; the
-        amount search cannot tell, as it skips every request already linked to a rendición.
+        Requests already sent with its documents only let it through once Colmena shows them
+        rejected; the amount search cannot tell, as it skips those linked to a rendición.
         """
         known = self.ledger.known_request_ids(PORTAL)
         marker = self.ledger.get_marker(rendicion.id, PORTAL)
@@ -442,10 +447,9 @@ class ColmenaBrowserClient:
             )
         if rendicion.id in self.allow_duplicates:
             return None
-        own_id = rendicion.colmena_request_id
-        if own_id and self._request_status(page, own_id).state != PortalState.REJECTED:
-            logger.warning("rendicion %d: own colmena request not rejected", rendicion.id)
-            raise unrejected_request_error("Colmena", own_id, rendicion.id)
+        refuse_if_already_sent(
+            self.ledger, PORTAL, rendicion, lambda rid: self._request_status(page, rid)
+        )
         if rendicion.monto is None:
             raise PortalError(
                 "Falta el monto de la rendición: sin él no se puede descartar que Colmena ya "

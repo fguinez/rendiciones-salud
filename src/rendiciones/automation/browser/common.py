@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -13,9 +13,10 @@ from typing import Protocol
 
 from playwright.sync_api import Page
 
-from rendiciones.automation.base import PortalError
+from rendiciones.automation.base import PortalError, PortalState, StatusResult
 from rendiciones.config import FILE_MODE, ensure_private_dir
-from rendiciones.db import SubmissionMarker
+from rendiciones.db import EarlierRequest, SubmissionMarker
+from rendiciones.domain import RendicionView
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +30,18 @@ class SubmissionLedger(Protocol):
     def get_marker(self, rendicion_id: int, portal: str) -> SubmissionMarker | None: ...
 
     def set_marker(
-        self, rendicion_id: int, portal: str, state: str, request_id: str | None = None
+        self,
+        rendicion_id: int,
+        portal: str,
+        state: str,
+        request_id: str | None = None,
+        *,
+        sha256s: Sequence[str] = (),
     ) -> None: ...
 
     def known_request_ids(self, portal: str) -> set[str]: ...
+
+    def earlier_requests(self, portal: str, rendicion: RendicionView) -> list[EarlierRequest]: ...
 
 
 def resend_hint(rendicion_id: int) -> str:
@@ -51,6 +60,62 @@ def unrejected_request_error(portal: str, request_id: str, rendicion_id: int) ->
         "devuelve la rendición a su estado anterior y registra ese N° por la API; si de verdad "
         f"quieres enviarla otra vez, {resend_hint(rendicion_id)}."
     )
+
+
+def shared_documents_error(portal: str, earlier: EarlierRequest, rendicion_id: int) -> PortalError:
+    """Refusal to send documents that travelled in another rendición's unrejected request."""
+    other = earlier.rendicion_id
+    if not earlier.request_id:
+        if earlier.rendicion_exists:
+            first = " primero el N° de Colmena y, ya aprobada," if portal == "Chubb" else ""
+            advice = (
+                f"devuelve esos documentos a la rendición {other} (ambas en borrador), déjala "
+                f"lista y registra ahí{first} su N°"
+            )
+        else:
+            advice = "devuelve la rendición a su estado anterior y registra en ella su N°"
+        return PortalError(
+            f"Esta rendición tiene documentos de un envío a {portal} de la rendición {other} que "
+            "quedó interrumpido, así que no se envió. Revisa el portal: si la solicitud existe, "
+            f"{advice} por la API; si no, ejecuta `rendiciones clear-marker {other} "
+            f"{portal.lower()}` y reintenta."
+        )
+    if earlier.rendicion_exists:
+        gone = ""
+        advice = (
+            f"devuélvela a borrador y mueve esos documentos a la rendición {other} (también en "
+            "borrador) o elimínalos"
+        )
+    else:
+        gone = " (eliminada)"
+        advice = "devuélvela a su estado anterior y registra ese N° por la API"
+    return PortalError(
+        f"Esta rendición tiene documentos ya enviados a {portal} en la solicitud N° "
+        f"{earlier.request_id} de la rendición {other}{gone}, que el portal no muestra como "
+        f"rechazada, así que no se envió. Si es el mismo cobro, {advice}; si de verdad quieres "
+        f"enviarla, {resend_hint(rendicion_id)}."
+    )
+
+
+def refuse_if_already_sent(
+    ledger: SubmissionLedger,
+    portal: str,
+    rendicion: RendicionView,
+    status_of: Callable[[str], StatusResult],
+) -> None:
+    """Raise unless the portal shows every earlier request with these documents as rejected."""
+    for earlier in ledger.earlier_requests(portal, rendicion):
+        if earlier.request_id and status_of(earlier.request_id).state == PortalState.REJECTED:
+            continue
+        logger.warning(
+            "rendicion %d: earlier %s request of rendicion %d not rejected",
+            rendicion.id,
+            portal,
+            earlier.rendicion_id,
+        )
+        if earlier.request_id and earlier.rendicion_id == rendicion.id:
+            raise unrejected_request_error(portal.capitalize(), earlier.request_id, rendicion.id)
+        raise shared_documents_error(portal.capitalize(), earlier, rendicion.id)
 
 
 class Clock(Protocol):

@@ -124,6 +124,19 @@ class IncompleteRendicionError(ValueError):
         )
 
 
+class EarlierNumberError(ValueError):
+    """Raised when a N° is registered for an interrupted send that came after its request."""
+
+    def __init__(self, portal: str, request_id: str, sender_id: int) -> None:
+        super().__init__(
+            f"La solicitud N° {request_id} ya estaba registrada antes del último envío a "
+            f"{portal.capitalize()} de la rendición {sender_id}, que quedó interrumpido, así que "
+            "no puede ser la suya y no se registró. Revisa el portal: si ese envío llegó, "
+            "registra su N° nuevo; si no llegó, ejecuta "
+            f"`rendiciones clear-marker {sender_id} {portal}` y reintenta."
+        )
+
+
 def check_transition(current: Status, target: Status, previous: Status | None = None) -> None:
     """Validate a status change.
 
