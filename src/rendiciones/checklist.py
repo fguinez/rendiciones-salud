@@ -37,7 +37,7 @@ from rendiciones.automation.browser.mappings import (
     patient_ruts,
     route_colmena_documents,
 )
-from rendiciones.db import EarlierRequest, NotFoundError, Repository
+from rendiciones.db import EarlierRequest, Repository
 from rendiciones.domain import DocType, DocumentView, RendicionView, TipoPrestacion
 from rendiciones.recognition.text import load_image, pdf_pages
 
@@ -101,11 +101,13 @@ def checklist(
     *,
     chubb: bool = True,
     files: bool = True,
+    sending: Callable[[], bool] = lambda: False,
 ) -> list[Item]:
     """Everything the app can tell before sending.
 
     ``chubb`` is whether the workflow uses it. Without ``files`` the documents are not opened,
-    so it answers at once but says nothing about them.
+    so it answers at once but says nothing about them. ``sending`` tells whether a pass is
+    running: a send without its N° may then be in progress, not interrupted.
     """
     items = [
         Item(Level.FALTA, None, f"Falta {_FIELD_NAMES[name]}.", Target("field", field=name))
@@ -116,10 +118,10 @@ def checklist(
         items.append(Item(Level.FALTA, COLMENA, text, DOCUMENTS))
     work = tmp_dir if files else None
     items += _colmena(rendicion, work)
-    items += _earlier(repo, rendicion, COLMENA)
+    items += _earlier(repo, rendicion, COLMENA, sending)
     if chubb:
         items += _chubb(rendicion, work, today)
-        items += _earlier(repo, rendicion, CHUBB)
+        items += _earlier(repo, rendicion, CHUBB, sending)
     broken = {i.target.document_id for i in items if i.damaged}
     if files:
         items += _unreadable([d for d in rendicion.support_documents if d.id not in broken])
@@ -362,12 +364,17 @@ def _opens(path: Path, mime: str, _modified: int) -> bool:
 # ----------------------------------------------------------------- earlier requests
 
 
-def _earlier(repo: Repository, rendicion: RendicionView, portal: str) -> Iterator[Item]:
+def _earlier(
+    repo: Repository, rendicion: RendicionView, portal: str, sending: Callable[[], bool]
+) -> Iterator[Item]:
     """Requests that make the duplicate guard refuse, or ask the portal before sending."""
     name = portal.capitalize()
     marker = repo.get_marker(rendicion.id, portal)
     if marker is not None:  # the client settles that send instead of making another
-        yield _interrupted(portal, rendicion.id, marker.request_id)
+        if not marker.request_id and sending():
+            yield _in_progress(portal, HISTORY)
+        else:
+            yield _interrupted(portal, rendicion.id, marker.request_id)
         return
     for earlier in repo.earlier_requests(portal, rendicion):
         reason = blocking_reason(earlier, rendicion.id)
@@ -382,6 +389,8 @@ def _earlier(repo: Repository, rendicion: RendicionView, portal: str) -> Iterato
                 f"se enviará si {name} todavía la muestra así."
             )
             yield Item(Level.REVISA, portal, text, target, unless_rejected=True)
+        elif reason != Blocks.UNCOMPARED and not earlier.request_id and sending():
+            yield _in_progress(portal, target)
         elif reason != Blocks.UNCOMPARED:
             text = _blocking_text(name, reason, earlier)
             yield Item(Level.FALTA, portal, text, target, unless_rejected=bool(earlier.request_id))
@@ -403,12 +412,22 @@ def _earlier(repo: Repository, rendicion: RendicionView, portal: str) -> Iterato
                 )
 
 
+def _in_progress(portal: str, target: Target) -> Item:
+    """Never offers ``clear-marker``: it would drop the guard of the send being made."""
+    text = (
+        f"Un envío a {portal.capitalize()} de esta rendición, o de una con la que comparte "
+        "documentos, todavía no tiene N°, y la app está usando el navegador. Espera a que termine."
+    )
+    return Item(Level.FALTA, portal, text, target)
+
+
 def _interrupted(portal: str, rendicion_id: int, request_id: str | None) -> Item:
     name = portal.capitalize()
     if request_id:
+        when = "la próxima pasada" if portal == COLMENA else "cuando Colmena la apruebe, la app"
         text = (
             f"Un envío anterior ya obtuvo la solicitud N° {request_id} en {name}: no se enviará "
-            "otra, la próxima pasada registrará esa."
+            f"otra, {when} registrará esa."
         )
         return Item(Level.REVISA, portal, text, HISTORY)
     text = f"Un envío anterior a {name} quedó interrumpido, así que no se enviará de nuevo. "
@@ -457,17 +476,12 @@ def _unless(name: str, earlier: EarlierRequest) -> str:
 
 
 def _known_rejected(repo: Repository, portal: str, earlier: EarlierRequest) -> bool:
-    """Whether the app itself recorded that this request was rejected."""
-    try:
-        sender = repo.get_rendicion(earlier.rendicion_id)
-    except NotFoundError:
-        return False
-    if portal == COLMENA:
-        request_id, result = sender.colmena_request_id, sender.colmena_result
-        sent, resolved = sender.colmena_submitted_at, sender.colmena_resolved_at
-    else:
-        request_id, result = sender.chubb_request_id, sender.chubb_result
-        sent, resolved = sender.chubb_submitted_at, sender.chubb_resolved_at
-    answered = resolved is not None and (sent is None or resolved >= sent)
-    rejected = result is not None and result.get("outcome") == "rejected"
-    return request_id == earlier.request_id and answered and rejected
+    """Whether the app itself recorded that this request, the latest or not, was rejected."""
+    current, rejected = None, False
+    for event in repo.events(earlier.rendicion_id):
+        if event.kind == f"{portal}_enviada":
+            current = event.detail.get("request_id")
+            rejected = rejected and current != earlier.request_id
+        elif event.kind == f"{portal}_resultado" and current == earlier.request_id:
+            rejected = event.detail.get("outcome") == "rejected"
+    return rejected

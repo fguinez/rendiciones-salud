@@ -33,10 +33,18 @@ from rendiciones.domain import (
     Status,
     TipoPrestacion,
 )
+from rendiciones.locking import AutomationLock
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
-from test_compared_expenses import COMPARABLE, NEVER, confirm
-from test_resubmission import REUSES, Reuse, back_to_borrador, sent_rendicion  # noqa: F401
+from test_compared_expenses import COMPARABLE, COPY, NEVER, confirm
+from test_resubmission import (
+    REUSES,
+    Reuse,
+    back_to_borrador,
+    reupload_document,
+    sent_rendicion,  # noqa: F401
+    split,
+)
 from test_shared_orders import Upload, home, order, send, share, upload  # noqa: F401
 
 # ruff: noqa: F811
@@ -141,9 +149,12 @@ def disagreement(
     return None
 
 
-def listed(service: RendicionService, rendicion: RendicionView, **kwargs: bool) -> list[Item]:
+def listed(
+    service: RendicionService, rendicion: RendicionView, *, chubb: bool = True, files: bool = True
+) -> list[Item]:
     """The checklist on the fixed date of these tests."""
-    return checklist(service.repo, rendicion, service.settings.tmp_dir, TODAY, **kwargs)
+    tmp_dir = service.settings.tmp_dir
+    return checklist(service.repo, rendicion, tmp_dir, TODAY, chubb=chubb, files=files)
 
 
 def pdf(path: Path, size: int = 0, password: str | None = None) -> Path:
@@ -369,7 +380,106 @@ def test_list_and_guard_agree_on_interrupted_sends(
     assert any(f"clear-marker {lista_rendicion} {portal}" in i.text for i in items)
 
 
+@pytest.mark.parametrize("compared", [False, True])
+@pytest.mark.parametrize("portal", PORTALS)
+def test_list_and_guard_agree_on_an_order_shared_after_the_send(
+    service: RendicionService, order: DocumentView, upload: Upload, portal: str, compared: bool
+) -> None:
+    """A request that went without the order also waits for the comparison."""
+    sender, target = home(upload(COPY)), home(order)
+    digests = [d.sha256 for d in service.repo.get_rendicion(sender).documents]
+    service.repo.set_marker(sender, portal, "final_click", sha256s=digests)
+    service.repo.set_marker(sender, portal, "done", "COLMENA-00009")
+    share(service, order, sender)
+    complete(service, upload, target)
+    if compared:
+        confirm(service, portal, sender, target)
+    rendicion = service.repo.get_rendicion(target)
+
+    items = listed(service, rendicion)
+
+    assert disagreement(service, portal, rendicion, items) is None
+    assert any(i.unless_rejected for i in items) is not compared
+
+
 # ----------------------------------------------------------------- what each line says
+
+
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("reuse", [None, *REUSES])
+def test_send_in_progress_is_not_called_interrupted(
+    service: RendicionService,
+    lista_rendicion: int,
+    upload: Upload,
+    portal: str,
+    reuse: Reuse | None,
+) -> None:
+    """While a pass runs, nobody is told to drop the marker that guards its send."""
+    digests = [d.sha256 for d in service.repo.get_rendicion(lista_rendicion).documents]
+    service.repo.set_marker(lista_rendicion, portal, "final_click", sha256s=digests)
+    target = reuse(service, lista_rendicion) if reuse else lista_rendicion
+    complete(service, upload, target)
+
+    with AutomationLock.for_data_dir(service.settings.data_dir).hold("prueba"):
+        during = service.checklist(target)
+    after = service.checklist(target)
+
+    assert not any("clear-marker" in i.text for i in during)
+    [line] = [i for i in during if "Espera a que termine" in i.text]
+    assert (line.level, line.portal) == (Level.FALTA, portal)
+    assert any(f"clear-marker {lista_rendicion} {portal}" in i.text for i in after)
+
+
+@pytest.mark.parametrize(
+    ("portal", "text"),
+    [("colmena", "la próxima pasada registrará"), ("chubb", "cuando Colmena la apruebe")],
+)
+def test_number_already_obtained_says_when_it_is_recorded(
+    service: RendicionService, lista_rendicion: int, portal: str, text: str
+) -> None:
+    """Chubb's turn only comes once Colmena approves."""
+    service.repo.set_marker(lista_rendicion, portal, "done", "PRUEBA-1")
+
+    [line] = [i for i in service.checklist(lista_rendicion) if "PRUEBA-1" in i.text]
+
+    assert text in line.text
+
+
+@pytest.mark.parametrize("reuse", [None, split, reupload_document])
+def test_every_recorded_rejection_is_only_a_check(
+    service: RendicionService, lista_rendicion: int, upload: Upload, reuse: Reuse | None
+) -> None:
+    """An older rejected request is no more of a blocker than the latest one."""
+    service.set_status(lista_rendicion, Status.BORRADOR)
+    for request_id in ("COLMENA-00001", "COLMENA-00002"):
+        service.set_status(lista_rendicion, Status.LISTA)
+        record_submission(service, lista_rendicion, Portal.COLMENA, request_id)
+        record_result(service, lista_rendicion, Portal.COLMENA, Outcome.REJECTED)
+        service.set_status(lista_rendicion, Status.BORRADOR)
+    target = reuse(service, lista_rendicion) if reuse else lista_rendicion
+    complete(service, upload, target)
+
+    items = service.checklist(target)
+
+    lines = [i for i in items if "COLMENA-0000" in i.text]
+    assert len(lines) == 2
+    assert {i.level for i in lines} == {Level.REVISA}
+
+
+def test_rejected_request_registered_again_blocks(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """Its old rejection says nothing about what the portal answers now."""
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    record_result(service, lista_rendicion, Portal.COLMENA, Outcome.REJECTED)
+    service.set_status(lista_rendicion, Status.BORRADOR)
+    service.set_status(lista_rendicion, Status.LISTA)
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    back_to_borrador(service, lista_rendicion)
+
+    [line] = [i for i in service.checklist(lista_rendicion) if "COLMENA-00001" in i.text]
+
+    assert line.level == Level.FALTA
 
 
 def test_rejected_request_is_only_a_check(
