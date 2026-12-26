@@ -318,10 +318,11 @@ class RendicionService:
         before = self._documents_sum(doc.rendicion_id)
         self.repo.update_document_fields(doc_id, edit)
         if doc.rendicion_id is not None:
+            after = self._documents_sum(doc.rendicion_id)
             detail = {
                 "document_id": doc_id,
                 "fields": sorted(edit.sent),
-                "sum_changed": self._documents_sum(doc.rendicion_id) != before,
+                "sum_changed": after is not None and after != before,
             }
             self.repo.add_event(doc.rendicion_id, "documento_editado", detail)
             self.refresh_summary(doc.rendicion_id)
