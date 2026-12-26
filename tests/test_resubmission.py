@@ -445,9 +445,10 @@ def test_current_database_does_not_change_when_opened_again(
     assert tied(reopened) == sent
 
 
+@pytest.mark.parametrize("request_id", ["COLMENA-00001", " COLMENA-00001 "])
 @pytest.mark.parametrize("rebuilt", [False, True])
 def test_earlier_number_does_not_settle_an_interrupted_resend(
-    service: RendicionService, client: TestClient, rejected: int, rebuilt: bool
+    service: RendicionService, client: TestClient, rejected: int, rebuilt: bool, request_id: str
 ) -> None:
     """Registering the rejected N° again is refused, so the resend still blocks its boleta."""
     interrupt(service, rejected)
@@ -456,7 +457,7 @@ def test_earlier_number_does_not_settle_an_interrupted_resend(
 
     response = client.post(
         f"/api/rendiciones/{rejected}/submissions",
-        json={"portal": "colmena", "request_id": "COLMENA-00001"},
+        json={"portal": "colmena", "request_id": request_id},
     )
 
     assert response.status_code == 409
