@@ -134,6 +134,8 @@ def _reported(insurer: str, rendicion: RendicionView) -> int | None:
 def _reason(rendicion: RendicionView, workflow: Workflow) -> Reason:
     """Where the part no insurer covered stands, from the furthest account reached."""
     colmena, chubb = (ACCOUNTS[key].state_of(rendicion) for key in INSURERS)
+    if _effective_status(rendicion) == Status.COLMENA_APROBADA and not workflow.includes("chubb"):
+        chubb = NodeState.POR_ENVIAR  # Colmena's answer was the final one, even after an error
     if NodeState.ERROR in (colmena, chubb):
         return Reason.ERROR
     if colmena == NodeState.RECHAZADA:
@@ -181,8 +183,9 @@ def _current_payment(insurer: str, rendicion: RendicionView) -> BankPaymentView 
     submitted = ACCOUNTS[insurer].submitted_at(rendicion)
     if payment is None or submitted is None:
         return payment
-    checked = payment.movement_date or payment.updated_at.date()
-    return None if checked < submitted.date() else payment
+    moved = payment.movement_date
+    earlier = payment.updated_at < submitted or (moved is not None and moved < submitted.date())
+    return None if earlier else payment
 
 
 def _add_insurer(

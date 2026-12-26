@@ -33,6 +33,7 @@ from rendiciones.summary import yearly_summary
 from rendiciones.workflow import ABONADO, DEFAULT_WORKFLOW, NO_LLEGO, build
 
 SENT = datetime(2026, 3, 10, 12, tzinfo=UTC)
+HOUR = timedelta(hours=1)
 ONLY_COLMENA = build([["colmena"]])
 WITH_BANK = build([["colmena"], ["chubb", "abono_colmena"], ["abono_chubb"]])
 BUCKETS = ("colmena", "chubb", "pendiente", "bolsillo")
@@ -255,6 +256,25 @@ def test_without_chubb_in_the_workflow_nothing_else_is_expected() -> None:
     assert result["bolsillo"]["sin_chubb"] == 15_000
 
 
+@pytest.mark.parametrize(
+    ("before", "buckets", "reason"),
+    [
+        (Status.COLMENA_APROBADA, (25_000, 0, 0, 15_000), "sin_chubb"),
+        (Status.CHUBB_ENVIADA, (25_000, 0, 15_000, 0), "error"),
+    ],
+)
+def test_error_after_the_final_answer_without_chubb(
+    before: Status, buckets: tuple[int, ...], reason: str
+) -> None:
+    """Colmena's answer is final without Chubb, unless a request to Chubb was already sent."""
+    item = _rendicion(status=Status.ERROR, status_before_error=before, **OLD)
+
+    result = _summary(item, workflow=ONLY_COLMENA)
+
+    assert _totals(result["total"]) == buckets
+    assert (result["pendiente"] | result["bolsillo"])[reason] == 15_000
+
+
 def test_excess_over_the_monto_is_reported_apart() -> None:
     """Approvals beyond the monto don't inflate any bucket."""
     amounts = {"colmena_monto_bonificado": 35_000, "chubb_monto_reembolsado": 10_000}
@@ -273,8 +293,21 @@ def test_excess_over_the_monto_is_reported_apart() -> None:
         (_payment("abono_colmena", monto=23_000), (20_000, 0, 0)),
         (_payment("abono_colmena", NO_LLEGO), (0, 20_000, 0)),
         (_payment("abono_colmena", movement_date=date(2026, 3, 2)), (0, 0, 20_000)),
+        (
+            _payment("abono_colmena", movement_date=SENT.date(), updated_at=SENT - HOUR),
+            (0, 0, 20_000),
+        ),
+        (_payment("abono_colmena", NO_LLEGO, updated_at=SENT - HOUR), (0, 0, 20_000)),
     ],
-    ids=["unchecked", "arrived", "with excedentes", "missing", "of an earlier request"],
+    ids=[
+        "unchecked",
+        "arrived",
+        "with excedentes",
+        "missing",
+        "of an earlier request",
+        "of an earlier request the same day",
+        "missing from an earlier request the same day",
+    ],
 )
 def test_approved_is_kept_apart_from_the_bank(bank: Any, expected: tuple[int, ...]) -> None:
     """The bank figures split the approved amount, without excedentes or older transfers."""
