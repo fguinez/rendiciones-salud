@@ -20,7 +20,10 @@ User-facing docs (Spanish) with more detail: `docs/guide.md` (flows, REST table,
 5. **Pipeline** (`pipeline.py`, `Pipeline.run_once`): submits `lista` rendiciones to
    Colmena, polls, downloads and attaches the comprobante de bonificación on approval,
    submits to Chubb, polls, fetches Chubb's liquidación, and runs the bank checks. Which
-   accounts run and in what order comes from `workflow.py` (`data/workflow.json`).
+   accounts run and in what order comes from `workflow.py` (`data/workflow.json`). A failed
+   status check leaves the rendición in `*_enviada` with the reason in `error_message` (and in
+   the report's `poll_errors`) until a check works; a failed
+   submission or comprobante download moves it to `error`.
    `record_submission` / `record_result` are the same transitions used by the REST
    report-back endpoints.
 

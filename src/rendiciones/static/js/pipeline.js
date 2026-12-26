@@ -10,7 +10,7 @@ const REPORT_LABELS = [
   ["chubb_approved", "aprobada(s) por Chubb"], ["chubb_rejected", "rechazada(s) por Chubb"],
   ["chubb_liquidaciones", "liquidación(es) de Chubb adjuntada(s)"],
   ["pending", "aún en revisión"], ["dry_run", "probada(s) sin enviar"],
-  ["errors", "con error"], ["skipped", "omitida(s)"],
+  ["poll_errors", "sin poder consultar su estado"], ["errors", "con error"], ["skipped", "omitida(s)"],
   ["abonos_confirmed", "abono(s) confirmado(s) en el banco"],
   ["abonos_waiting", "esperando abono"], ["abonos_missing", "abono(s) que no llegaron"],
 ];
@@ -115,7 +115,14 @@ function renderPipeline(data) {
     if (expired.length) {
       warning.append(`La sesión de ${expired.map(accountLabel).join(" y ")} expiró y no se pudo volver a iniciar. `,
         el("a", { href: "#cuentas" }, "Inicia sesión desde Cuentas"),
-        " y luego usa «Reintentar» en las rendiciones con error.");
+        job.report.errors.length ? " y luego usa «Reintentar» en las rendiciones con error. " : ". ");
+    }
+    const unchecked = (job.report && job.report.poll_errors) || [];
+    if (unchecked.length) {
+      const ids = unchecked.map((id) => `#${id}`).join(", ");
+      warning.append(unchecked.length === 1
+        ? `No se pudo consultar el estado de ${ids}: sigue enviada y se consulta de nuevo en la próxima pasada. No la envíes otra vez.`
+        : `No se pudo consultar el estado de ${ids}: siguen enviadas y se consultan de nuevo en la próxima pasada. No las envíes otra vez.`);
     }
   } else {
     status.textContent = "";

@@ -140,8 +140,7 @@ function progressSection(r) {
   if (!(r.progress || []).length) return null;
   const strip = el("div", { class: "flow", role: "list", "aria-label": "Avance por cuenta" });
   renderFlow(strip, r.progress);
-  return el("section", { class: "drawer-section" }, el("h3", {}, "Avance"), strip,
-    r.error_message && r.status !== "error" ? el("p", { class: "error-msg" }, r.error_message) : null);
+  return el("section", { class: "drawer-section" }, el("h3", {}, "Avance"), strip);
 }
 
 function fieldsSection(r) {
