@@ -64,6 +64,11 @@ def factory(
         auto_login=auto_login,
     )
     chubb = ChubbBrowserClient(
-        session, repo, data_dir=settings.data_dir, dry_run=dry_run, auto_login=auto_login
+        session,
+        repo,
+        data_dir=settings.data_dir,
+        dry_run=dry_run,
+        allow_duplicates=allow_duplicates,
+        auto_login=auto_login,
     )
     return colmena, chubb

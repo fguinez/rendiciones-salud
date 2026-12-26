@@ -12,6 +12,7 @@ const targetName = (rid) => `#${rid}`;
 export async function moveDocs(docIds, target, { undo = true, message } = {}) {
   const origin = new Map(docIds.map((id) => [id, state.docOwner.get(id)]));
   const groupings = snapshotGroupings([...origin.values(), target]);
+  const ready = [...new Set([...origin.values(), target])].filter((id) => state.byId.get(id)?.status === "lista");
   let res;
   try {
     res = await api("POST", "/api/documents/move", { document_ids: docIds, rendicion_id: target });
@@ -20,9 +21,11 @@ export async function moveDocs(docIds, target, { undo = true, message } = {}) {
     return null;
   }
   await refresh();
-  const text = message || (docIds.length === 1
+  const demoted = ready.filter((id) => state.byId.get(id)?.status === "borrador").map((id) => `#${id}`);
+  const moved = message || (docIds.length === 1
     ? `Documento movido a ${target == null ? "la nueva rendición " : ""}${targetName(res.rendicion_id)}`
     : `${docIds.length} documentos movidos a ${target == null ? "la nueva rendición " : ""}${targetName(res.rendicion_id)}`);
+  const text = demoted.length ? `${moved}. A borrador por falta de datos: ${demoted.join(", ")}` : moved;
   announce(text);
   toast(text, { kind: "ok", action: undo ? { label: "Deshacer", run: () => restoreOwners(origin, groupings) } : null });
   return res;

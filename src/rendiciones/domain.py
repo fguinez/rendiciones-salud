@@ -108,6 +108,22 @@ class InvalidTransitionError(ValueError):
         self.target = target
 
 
+class IncompleteRendicionError(ValueError):
+    """Raised when a rendición without tipo, fecha or monto is marked ``lista``."""
+
+    def __init__(self, rendicion_id: int, missing: list[str]) -> None:
+        labels = {
+            "tipo_prestacion": "tipo de prestación",
+            "fecha_atencion": "fecha de atención",
+            "monto": "monto",
+        }
+        names = ", ".join(labels[name] for name in missing)
+        super().__init__(
+            f"A la rendición {rendicion_id} le falta: {names}. "
+            "Complétala en borrador antes de marcarla como lista"
+        )
+
+
 def check_transition(current: Status, target: Status, previous: Status | None = None) -> None:
     """Validate a status change.
 
@@ -235,6 +251,16 @@ class RendicionView:
     chubb_resolved_at: datetime | None
     documents: tuple[DocumentView, ...] = ()
     bank_payments: dict[str, BankPaymentView] = field(default_factory=dict)
+
+    @property
+    def missing_fields(self) -> list[str]:
+        """Fields a rendición needs to be ``lista`` and this one lacks."""
+        required = {
+            "fecha_atencion": self.fecha_atencion,
+            "monto": self.monto,
+            "tipo_prestacion": self.tipo_prestacion,
+        }
+        return [name for name, value in required.items() if value is None]
 
     @property
     def support_documents(self) -> tuple[DocumentView, ...]:

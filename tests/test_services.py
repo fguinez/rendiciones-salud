@@ -12,7 +12,14 @@ import pytest
 from conftest import PdfFactory, fixture_text, render_pdf
 from rendiciones.config import Settings
 from rendiciones.db import Repository, utcnow
-from rendiciones.domain import DocRole, DocType, DocumentEdit, Status, TipoPrestacion
+from rendiciones.domain import (
+    DocRole,
+    DocType,
+    DocumentEdit,
+    IncompleteRendicionError,
+    Status,
+    TipoPrestacion,
+)
 from rendiciones.pipeline import Portal, record_submission
 from rendiciones.services import MoveResult, NotEditableError, RendicionService
 from rendiciones.storage import UploadError
@@ -162,6 +169,42 @@ def test_moving_monto_document_out_returns_lista_to_borrador(
 
     view = service.repo.get_rendicion(source)
     assert (view.status, view.monto) == (Status.BORRADOR, None)
+
+
+@pytest.mark.parametrize("field", ["tipo_prestacion", "fecha_atencion", "monto"])
+@pytest.mark.parametrize("origin", [Status.BORRADOR, Status.ERROR])
+def test_incomplete_rendicion_cannot_become_lista(
+    service: RendicionService, lista_rendicion: int, origin: Status, field: str
+) -> None:
+    """Without tipo, fecha or monto neither a borrador nor a retried error becomes lista."""
+    service.repo.update_fields(lista_rendicion, {field: None}, lock=True)
+    service.repo.transition(lista_rendicion, origin)
+
+    with pytest.raises(IncompleteRendicionError, match=f"rendición {lista_rendicion} le falta"):
+        service.set_status(lista_rendicion, Status.LISTA)
+
+    assert service.repo.get_rendicion(lista_rendicion).status == origin
+
+
+def test_move_that_leaves_lista_target_incomplete_returns_it_to_borrador(
+    service: RendicionService, ingest: Callable[..., int]
+) -> None:
+    """A lista target whose monto is lost to an unreadable boleta goes back to borrador."""
+    orden = ingest("orden_medica")
+    target = service.group_pending("b1").created[0]
+    service.edit_document(orden, DocumentEdit.build(monto=28000))
+    service.set_status(target, Status.LISTA)
+    boleta = ingest("boleta_laboratorio", batch="b2")
+    service.edit_document(boleta, DocumentEdit.build(monto=None))
+
+    service.move_documents([boleta], target)
+
+    view = service.repo.get_rendicion(target)
+    assert (view.status, view.monto) == (Status.BORRADOR, None)
+    assert service.repo.events(target)[-1].detail == {
+        "via": "documento_movido",
+        "missing": ["monto"],
+    }
 
 
 def test_delete_document_removes_file(
