@@ -11,8 +11,16 @@ from fastapi.testclient import TestClient
 from pytest_mock import MockerFixture
 
 from conftest import render_pdf
+from rendiciones.automation.base import SubmissionResult
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient
-from rendiciones.domain import DocRole, DocumentEdit, Status, TipoPrestacion
+from rendiciones.domain import (
+    DocRole,
+    DocType,
+    DocumentEdit,
+    RendicionView,
+    Status,
+    TipoPrestacion,
+)
 from rendiciones.pipeline import Pipeline
 from rendiciones.services import (
     AmountNotConfirmedError,
@@ -308,6 +316,61 @@ def test_amount_typed_before_the_upgrade(
     assert needs(service, doubtful) is deleted
 
 
+def test_amount_typed_before_the_upgrade_asks_when_an_upload_joins(
+    service: RendicionService, add_boletas: AddBoletas
+) -> None:
+    """A boleta that grouping adds later was not part of the old typed monto."""
+    rid = add_boletas(("CONSULTA MÉDICA", "28.000"))
+    service.repo.update_fields(rid, {"monto": 28000}, lock=True)
+
+    service.ingest(
+        io.BytesIO(render_pdf(boleta_text("KINESIOLOGÍA", "40.000"))), "otra.pdf", None, "later"
+    )
+    grouping = service.group_pending("later")
+
+    assert grouping.extended == [rid]
+    assert needs(service, rid)
+
+
+def test_recomputing_an_amount_typed_before_the_upgrade_asks(
+    service: RendicionService, doubtful: int
+) -> None:
+    """Dropping an old typed monto does not confirm the sum that replaces it."""
+    service.repo.update_fields(doubtful, {"monto": 28000}, lock=True)
+
+    service.recompute(doubtful)
+
+    assert needs(service, doubtful)
+
+
+@pytest.mark.parametrize(
+    ("edit", "asks"),
+    [
+        (DocumentEdit(monto=40000, sent=frozenset({"monto"})), True),
+        (
+            DocumentEdit(doc_type=DocType.OTRO, monto=40000, sent=frozenset({"doc_type", "monto"})),
+            True,
+        ),
+        (DocumentEdit(folio="4501", sent=frozenset({"folio"})), False),
+    ],
+    ids=["another monto", "no longer a boleta", "same sum"],
+)
+def test_typed_amount_asks_again_when_a_boleta_is_corrected(
+    service: RendicionService, doubtful: int, edit: DocumentEdit, asks: bool
+) -> None:
+    """Correcting a boleta voids the typed monto only when it changes what they add up to."""
+    if edit.doc_type is not None:
+        service.delete_document(service.repo.get_rendicion(doubtful).documents[1].id)
+    service.edit(doubtful, monto=56000)
+    service.set_status(doubtful, Status.LISTA)
+
+    service.edit_document(service.repo.get_rendicion(doubtful).documents[0].id, edit)
+
+    assert needs(service, doubtful) is asks
+    expected = Status.BORRADOR if asks else Status.LISTA
+    assert service.repo.get_rendicion(doubtful).status == expected
+
+
 def test_change_during_the_check_cannot_leave_lista(
     service: RendicionService, add_boletas: AddBoletas, mocker: MockerFixture
 ) -> None:
@@ -351,6 +414,39 @@ def test_pass_never_sends_an_unconfirmed_sum(
     assert service.repo.get_rendicion(doubtful).status == Status.LISTA
     assert f"rendicion {doubtful} not sent" in caplog.text
     assert "56000" not in caplog.text
+
+
+@pytest.mark.parametrize("change", ["attach", "to borrador", "delete"])
+def test_pass_rereads_each_rendicion_before_sending(
+    service: RendicionService,
+    add_boletas: AddBoletas,
+    mocker: MockerFixture,
+    change: str,
+) -> None:
+    """A lista edited while the previous one is being sent is not sent as it was before."""
+    first = add_boletas(("CONSULTA MÉDICA", "28.000", "4501"))
+    second = add_boletas(("KINESIOLOGÍA", "40.000", "4502"))
+    for rid in (first, second):
+        service.set_status(rid, Status.LISTA)
+    colmena = FakeColmenaClient()
+    send = colmena.submit
+
+    def submit(rendicion: RendicionView) -> SubmissionResult:
+        if change == "attach":
+            attach_boleta(service, second, "CONSULTA CONTROL", "40.000")
+        elif change == "to borrador":
+            service.set_status(second, Status.BORRADOR)
+        else:
+            service.delete_rendicion(second)
+        return send(rendicion)
+
+    spy = mocker.patch.object(colmena, "submit", side_effect=submit)
+
+    report = Pipeline(service, colmena, FakeChubbClient()).run_once()
+
+    assert spy.call_count == 1
+    assert (report.colmena_submitted, report.errors) == ([first], [])
+    assert report.unconfirmed == ([second] if change == "attach" else [])
 
 
 def test_pass_sends_it_once_confirmed(service: RendicionService, doubtful: int) -> None:
