@@ -44,6 +44,11 @@ digest of the files and values of both sides that `Repository.earlier_requests` 
 The guard raises `UncomparedExpenseError` and the pipeline leaves the status alone (`uncompared`). OCR, folio,
 fecha and monto only give warnings (`sharing.pair_warnings`). Never let them permit a send.
 
+`checklist.py` tells the panel what is missing or doubtful before a send. It only reports, and
+every `falta` comes from the function that refuses the send (`route_colmena_documents`,
+`check_chubb_date`, `prepare_*`, `blocking_reason`). Add new local refusals to those shared
+functions, not to the list; `tests/test_checklist.py` compares it with the clients' own `_submit`.
+
 ## State machine
 
 `domain.py`: `Status` and `TRANSITIONS`, enforced by `check_transition`.
@@ -80,6 +85,7 @@ continúa).
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
 | `deadlines.py` | Days left to send to Chubb (decided by `check_chubb_date`, as the submission), doubtful dates and the suggested date for Colmena; read-only |
 | `rut.py` | RUT parsing, check digit, formatting |
+| `checklist.py` | Read-only list of what a borrador or lista lacks before each portal |
 | `sharing.py` | Comparison of two rendiciones that share an orden médica |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |

@@ -53,6 +53,7 @@ from rendiciones.automation.browser.mappings import (
     norm,
     parse_chubb_status,
     parse_multipart_field,
+    patient_ruts,
     pick_label,
 )
 from rendiciones.automation.browser.selectors import ChubbSel, ChubbUrls
@@ -306,13 +307,11 @@ class ChubbBrowserClient:
     def _select_beneficiary(self, page: Page, docs: Sequence[DocumentView]) -> None:
         cards = page.locator(ChubbSel.BENEFICIARY_GROUP).first.locator(ChubbSel.BENEFICIARY_CARD)
         count = cards.count()
-        patient_ruts = {
-            normalize_rut(d.extraction.patient_rut) for d in docs if d.extraction.patient_rut
-        } - {None}
+        patients = patient_ruts(docs)
         matches = []
         for index in range(count):
             value = cards.nth(index).locator("input[type=radio]").first.get_attribute("value")
-            if value and normalize_rut(value) in patient_ruts:
+            if value and normalize_rut(value) in patients:
                 matches.append(index)
         if len(matches) == 1:
             chosen = matches[0]

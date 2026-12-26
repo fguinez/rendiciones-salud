@@ -214,14 +214,17 @@ def test_confirming_with_the_keyboard_marks_it_lista(page: Page) -> None:
 
 
 def test_panel_button_confirms_without_marking(page: Page) -> None:
-    """Confirming from the warning clears it, keeps the borrador and moves the focus on."""
+    """Confirming clears the warning in both boxes, keeps the borrador and moves the focus on."""
     _open_panel(page)
+    checklist = page.get_by_role("group", name="Qué falta antes de enviar")
+    stops = checklist.get_by_role("list", name="Falta resolver")
+    expect(stops.get_by_role("button", name=WARNING)).to_have_count(1)
 
     page.get_by_role("button", name="Confirmar $ 56.000").press("Enter")
 
     expect(page.locator("#panel .callout.amount")).to_have_count(0)
     expect(page.get_by_role("button", name="Marcar lista para enviar")).to_be_focused()
-    expect(page.locator("#panel .callout.ok")).to_contain_text("Tiene todo lo necesario")
+    expect(checklist).not_to_contain_text(WARNING)
 
 
 def test_bulk_marking_asks_once_for_the_doubtful_ones(page: Page) -> None:
