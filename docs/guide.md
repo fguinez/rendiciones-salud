@@ -20,6 +20,21 @@ tipo de prestación, fecha y monto, eliminar, y marcarla como **lista para envia
 tarjeta muestra el avance por cuenta: un punto por cuenta (Colmena, Chubb) con su color y
 estado (pendiente, por enviar, en revisión, aprobada, rechazada, error, no continúa).
 
+Mientras una rendición está en borrador o lista, su panel muestra **qué falta antes de
+enviar**, y cada línea lleva al campo o documento que hay que arreglar. Hay tres grupos:
+
+- **Falta resolver para poder enviarla:** tal como está, la propia app no la enviaría a
+  Colmena ni, después, a Chubb. Por ejemplo, falta un documento obligatorio para ese tipo de prestación, un archivo
+  pesa demasiado o hay que compararla con otra que usa la misma orden médica.
+- **Impide solo el envío a Chubb:** no detiene el envío a Colmena. Por ejemplo, una atención de
+  hace más de 60 días. Si el dato es correcto, no lo cambies.
+- **Conviene revisar:** la app no puede decidirlo sola. Por ejemplo, un archivo que no pudo leer,
+  o que ningún documento tenga el RUT del paciente.
+
+La lista solo informa: usa las mismas reglas que el envío, no las cambia y no impide marcar la
+rendición como lista. Que salga vacía no asegura la aprobación, porque cada portal hace sus
+propias revisiones (por ejemplo, Colmena puede tener ya una solicitud con el mismo monto).
+
 En la pestaña **Flujo** (`http://127.0.0.1:8765/#flujo`) se edita a qué cuentas se envía
 cada rendición y en qué orden: las cuentas se arrastran entre etapas (las de una misma etapa
 van en paralelo) o fuera del flujo. Se guarda en `data/workflow.json` y lo usan las pasadas
@@ -306,6 +321,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | --- | --- | --- |
 | GET | `/api/rendiciones?status=lista` | rendiciones listas, con rutas absolutas de archivos |
 | GET | `/api/rendiciones/{id}` · `/events` | detalle e historial |
+| GET | `/api/rendiciones/{id}/checklist` | qué falta (`falta`) o conviene revisar (`revisa`) antes de enviarla; con `?files=false` responde de inmediato, sin abrir los documentos |
 | POST | `/api/rendiciones/{id}/submissions` | `{"portal": "colmena"\|"chubb", "request_id": "..."}` |
 | POST | `/api/rendiciones/{id}/results` | `{"portal", "outcome": "approved"\|"rejected", "monto"}` |
 | POST | `/api/rendiciones/{id}/documents` | multipart `file` + `role=bonificacion_colmena` |

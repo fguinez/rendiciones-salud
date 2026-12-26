@@ -460,6 +460,10 @@ body.dragging .wf-gap .gap-hint { opacity: 1; }
 .callout li .icon { width: 14px; height: 14px; margin-top: 2px; }
 .callout li.warn .icon { color: var(--warn); }
 .callout li.bad .icon { color: var(--bad); }
+.checklist li .icon { flex: none; margin-top: 5px; }
+.checklist li > * { min-width: 0; overflow-wrap: anywhere; }
+.checklist .link-button { text-align: left; min-height: 24px; color: var(--text); }
+.checklist p { margin: 0; }
 
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px 12px; }
 .field { display: grid; gap: 3px; align-content: start; min-width: 0; }
@@ -670,7 +674,7 @@ dialog .toasts { bottom: 76px; }
   main { padding: 12px; gap: 12px; }
   .page-actions { width: 100%; }
   .page-actions .button { flex: 1; }
-  .pipeline-actions { margin-left: 0; width: 100%; }
+  .pipeline-actions { flex-wrap: wrap; margin-left: 0; width: 100%; }
   .pipeline-actions .button { flex: 1; }
   .toolbar-right { margin-left: 0; width: 100%; }
   .toolbar-right .sort-select { flex: 1; }

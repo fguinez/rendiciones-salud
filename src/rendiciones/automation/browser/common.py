@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -136,6 +137,24 @@ def _clear_marker_hint(portal: str, earlier: EarlierRequest) -> str:
     return f"; si ese envío no existe en el portal, ejecuta {command}"
 
 
+class Blocks(StrEnum):
+    """Why an earlier request that is not rejected keeps a rendición from being sent."""
+
+    OWN_REQUEST = "own_request"
+    FILES_MISSING = "files_missing"
+    SHARED_DOCUMENTS = "shared_documents"
+    UNCOMPARED = "uncompared"  # a person can still say that the expenses are different
+
+
+def blocking_reason(earlier: EarlierRequest, rendicion_id: int) -> Blocks:
+    """What the guard refuses ``earlier`` for; the checklist reports the same."""
+    if earlier.request_id and earlier.rendicion_id == rendicion_id:
+        return Blocks.OWN_REQUEST
+    if earlier.files_missing:
+        return Blocks.FILES_MISSING
+    return Blocks.UNCOMPARED if earlier.to_compare else Blocks.SHARED_DOCUMENTS
+
+
 def refuse_if_already_sent(
     ledger: SubmissionLedger,
     portal: str,
@@ -154,13 +173,15 @@ def refuse_if_already_sent(
             portal,
             earlier.rendicion_id,
         )
-        if earlier.request_id and earlier.rendicion_id == rendicion.id:
-            raise unrejected_request_error(name, earlier.request_id, rendicion.id)
-        if earlier.files_missing:
-            raise shared_order_error(name, earlier, rendicion.id)
-        if not earlier.to_compare:
-            raise shared_documents_error(name, earlier, rendicion.id)
-        uncompared = uncompared or uncompared_error(name, earlier, rendicion.id)
+        match blocking_reason(earlier, rendicion.id):
+            case Blocks.OWN_REQUEST:
+                raise unrejected_request_error(name, earlier.request_id, rendicion.id)
+            case Blocks.FILES_MISSING:
+                raise shared_order_error(name, earlier, rendicion.id)
+            case Blocks.SHARED_DOCUMENTS:
+                raise shared_documents_error(name, earlier, rendicion.id)
+            case Blocks.UNCOMPARED:
+                uncompared = uncompared or uncompared_error(name, earlier, rendicion.id)
     if uncompared is not None:
         raise uncompared
 

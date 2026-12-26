@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
+from rendiciones.checklist import Item, checklist
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import Repository
 from rendiciones.domain import (
@@ -24,6 +25,7 @@ from rendiciones.domain import (
     check_transition,
 )
 from rendiciones.grouping import GroupItem, group_items, summarize
+from rendiciones.locking import AutomationLock
 from rendiciones.recognition.base import Classifier, RecognitionInput
 from rendiciones.recognition.order_check import order_file_problem
 from rendiciones.recognition.text import extract_text, pdf_pages
@@ -268,6 +270,23 @@ class RendicionService:
             raise SharedDocumentError("Ese documento no se comparte con esta rendición")
         self.repo.unshare_document(doc_id, rendicion_id)
         self._after_removal(rendicion_id, [doc_id])
+
+    def checklist(self, rendicion_id: int, *, chubb: bool = True, files: bool = True) -> list[Item]:
+        """What a rendición lacks or should be checked before it is sent; only reports."""
+        rendicion = self.repo.get_rendicion(rendicion_id)
+        if rendicion.status not in EDITABLE_STATUSES:
+            return []
+        tmp_dir, today = self.settings.tmp_dir, date.today()
+        lock = AutomationLock.for_data_dir(self.settings.data_dir)
+        return checklist(
+            self.repo,
+            rendicion,
+            tmp_dir,
+            today,
+            chubb=chubb,
+            files=files,
+            sending=lambda: lock.holder() is not None,
+        )
 
     def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
         """Rendiciones to compare with this one before sending it, as they share an order."""
