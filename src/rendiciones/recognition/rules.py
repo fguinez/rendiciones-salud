@@ -528,6 +528,7 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
     plain: list[int] = []
     every: list[int] = []
     before_tax: list[int] = []
+    partial: list[int] = []
     has_tax = unreadable_net = False
     unreadable = unreadable_honorarios = unreadable_part = has_final_total = False
     for i, line in enumerate(lines):
@@ -550,7 +551,6 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
                 unreadable_honorarios = True
             elif is_honorarios or not is_boleta:
                 (honorarios if is_honorarios else plain).append(int(digits.group(1)))
-                has_final_total = has_final_total or not _looks_like_year(int(digits.group(1)))
             continue
         if is_before_tax and not amounts:
             amounts = [int(n) for n in PLAIN_AMOUNT_RE.findall(line)]
@@ -588,7 +588,17 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
             honorarios.append(amounts[-1])
         elif labelled and not is_subtotal:
             totals.append(amounts[-1])
+            if is_part:
+                partial.append(amounts[-1])
             has_final_total = has_final_total or bool(FINAL_TOTAL_RE.search(line))
+    plain_total = max((p for p in plain if not _looks_like_year(p)), default=0)
+    if partial and len(partial) == len(totals):
+        # "MONTO EXENTO" stands for the total only when it is not one part of a larger one.
+        if plain_total >= max(partial):
+            totals = []
+        elif before_tax:
+            unreadable = True
+    has_final_total = has_final_total or bool(plain_total and not totals)
     unreadable = unreadable or (unreadable_part and not has_final_total)
     if unreadable_honorarios or (unreadable and not honorarios):
         return None, max(bonif, default=None)
