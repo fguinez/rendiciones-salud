@@ -812,7 +812,8 @@ class Repository:
     ) -> None:
         """Link a request to the documents sent at the final click.
 
-        Without any linked yet it takes the current ones; otherwise they may never have been sent.
+        Without any linked yet, by it or by a deleted rendición, it takes the current ones;
+        otherwise they may never have been sent.
         """
         sent = conn.execute(
             "DELETE FROM submitted_documents "
@@ -826,8 +827,9 @@ class Repository:
         conn.execute(
             "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
             "WHERE rendicion_id = ? AND NOT EXISTS "
-            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ?)",
-            (rendicion_id, portal, request_id, rendicion_id, portal, request_id),
+            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ? "
+            "AND (rendicion_id = ? OR rendicion_id NOT IN (SELECT id FROM rendiciones)))",
+            (rendicion_id, portal, request_id, rendicion_id, portal, request_id, rendicion_id),
         )
 
     @staticmethod
