@@ -288,8 +288,11 @@ ZERO_RE = re.compile(r"(?<![\d.,])0\s*$")
 NOT_THE_PRICE_RE = re.compile(
     r"EFECTIVO|VUELTO|PUNTOS|DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO|\$\s*-|-\s*\$"
 )
+DISCOUNT_RE = re.compile(r"DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO")
 # With these, "A PAGAR" is what is left to pay, not the price.
-PARTLY_PAID_RE = re.compile(r"(?<![A-Z])(?:ABONO|COPAGO|BONIFICA|SALDO|ANTICIPO)")
+PARTLY_PAID_RE = re.compile(
+    r"(?<![A-Z])(?:ABON(?:O|AD)|APORTE|BONIF|BONO|COPAGO|PAGAD|SALDO|ANTICIPO)"
+)
 UNPARSED_DIGITS_RE = re.compile(r"(?<![\d.,])(?!20\d\d(?!\d))\d{4,}[^\w)]*$")
 TOTAL_LABELS = re.compile(r"TOTAL|MONTO|VALOR A PAGAR|A PAGAR")
 FINAL_TOTAL_RE = re.compile(r"^\W*(?:MONTO\s+)?TOTAL(?:\s+A PAGAR)?[\s:$]*[\d.,]+\W*$")
@@ -493,25 +496,44 @@ def _looks_like_year(number: int) -> bool:
 
 
 def _fallback_total(
-    lines: list[str], plain: list[int], every: list[int], before_tax: list[int], has_tax: bool
+    lines: list[str],
+    plain: list[int],
+    prices: list[int],
+    bonif: list[int],
+    before_tax: list[int],
+    has_tax: bool,
 ) -> int | None:
     """The total when no line labels one with a well-formed amount.
 
     "TOTAL 2026" may be a year, so the only amount written as money beats it. An amount that
-    disagrees with a labelled one is not trusted next to discounts, cash or points.
+    disagrees with a labelled one is not trusted next to discounts, cash or points. A bonificación
+    is the total only when it is the only amount.
     """
-    largest = max(every, default=0)
-    readable = [p for p in plain if not _looks_like_year(p) or p in every or 0 < largest <= p]
+    largest = max(prices, default=0)
+    readable = [p for p in plain if not _looks_like_year(p) or p in prices or 0 < largest <= p]
     if readable:
-        partly_paid = largest > max(readable) and any(PARTLY_PAID_RE.search(li) for li in lines)
-        return None if partly_paid else max(readable)
+        total = max(readable)
+        if max(prices + bonif, default=0) <= total:
+            return total
+        is_total = any(
+            "TOTAL" in line and int(match.group(1)) == total
+            for line in lines
+            if (match := PLAIN_TOTAL_RE.search(line)) is not None
+        )
+        explained = is_total or any(DISCOUNT_RE.search(line) for line in lines)
+        partly_paid = any(PARTLY_PAID_RE.search(line) for line in lines)
+        return total if explained and not partly_paid else None
     net = max(before_tax, default=0)
+    if 0 < max(largest, net) < max(bonif, default=0):
+        return None
     if net and largest <= net:
         return None if has_tax else net
-    if plain and len(set(every)) > 1:
+    if plain and len(set(prices + bonif)) > 1:
         return None
     if (plain or net) and any(NOT_THE_PRICE_RE.search(line) for line in lines):
         return None
+    if not largest and not plain and not net:
+        return max(bonif, default=None)
     return largest or None
 
 
@@ -529,7 +551,7 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
     totals: list[int] = []
     bonif: list[int] = []
     plain: list[int] = []
-    every: list[int] = []
+    prices: list[int] = []
     before_tax: list[int] = []
     partial: list[int] = []
     has_tax = unreadable_net = False
@@ -584,10 +606,11 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         if is_before_tax:
             before_tax.extend(amounts)
             continue
-        every.extend(amounts)
         if is_bonif:
             bonif.append(amounts[-1])
-        elif is_honorarios:
+            continue
+        prices.extend(amounts)
+        if is_honorarios:
             honorarios.append(amounts[-1])
         elif labelled and not is_subtotal:
             totals.append(amounts[-1])
@@ -609,10 +632,10 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
         total: int | None = max(honorarios)
     elif totals:
         total = max(totals)
-    elif unreadable_net:
-        total = _fallback_total(lines, plain, [], [], has_tax)
     else:
-        total = _fallback_total(lines, plain, every, before_tax, has_tax)
+        total = _fallback_total(lines, plain, prices, bonif, before_tax, has_tax)
+        if unreadable_net and total not in plain:
+            total = None
     return total, max(bonif, default=None)
 
 
