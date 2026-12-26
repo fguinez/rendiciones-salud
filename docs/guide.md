@@ -256,7 +256,7 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 
 | Método | Ruta | Uso |
 | --- | --- | --- |
-| GET | `/api/rendiciones?status=lista` | rendiciones listas, con rutas absolutas de archivos |
+| GET | `/api/rendiciones?status=lista` | rendiciones listas, con rutas absolutas de archivos; no envíes las que traen `monto_por_confirmar` |
 | GET | `/api/rendiciones/{id}` · `/events` | detalle e historial |
 | POST | `/api/rendiciones/{id}/submissions` | `{"portal": "colmena"\|"chubb", "request_id": "..."}` |
 | POST | `/api/rendiciones/{id}/results` | `{"portal", "outcome": "approved"\|"rejected", "monto"}` |

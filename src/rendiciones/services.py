@@ -333,16 +333,25 @@ class RendicionService:
             self._require_editable(self.repo.get_rendicion(doc.rendicion_id))
         if not edit.sent:
             return doc
+        before = self._documents_sum(doc.rendicion_id)
         self.repo.update_document_fields(doc_id, edit)
         if doc.rendicion_id is not None:
-            self.repo.add_event(
-                doc.rendicion_id,
-                "documento_editado",
-                {"document_id": doc_id, "fields": sorted(edit.sent)},
-            )
+            after = self._documents_sum(doc.rendicion_id)
+            detail = {
+                "document_id": doc_id,
+                "fields": sorted(edit.sent),
+                "sum_changed": after is not None and after != before,
+            }
+            self.repo.add_event(doc.rendicion_id, "documento_editado", detail)
             self.refresh_summary(doc.rendicion_id)
             self._demote_if_incomplete(doc.rendicion_id, via="documento_editado")
         return self.repo.get_document(doc_id)
+
+    def _documents_sum(self, rendicion_id: int | None) -> int | None:
+        if rendicion_id is None:
+            return None
+        documents = self.repo.get_rendicion(rendicion_id).support_documents
+        return summarize([to_item(d) for d in documents]).monto
 
     def _demote_if_incomplete(self, rendicion_id: int, *, via: str) -> None:
         """Send a lista rendición back to borrador when it lost tipo, fecha or monto.
