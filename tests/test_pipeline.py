@@ -400,6 +400,42 @@ def test_result_reported_during_a_failing_check_wins(
     assert report.poll_errors == []
 
 
+def test_result_reported_during_a_working_check_wins(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that answers after the result arrived does not move the rendición to error."""
+
+    class ReportedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            record_result(service, lista_rendicion, portal, Outcome.REJECTED)
+            return super().__call__(request_id)
+
+    report = flaky_pipeline(service, portal, ReportedMeanwhile(None)).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_rechazada")
+    assert report.errors == []
+
+
+def test_error_reported_during_a_working_check_keeps_its_reason(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that works again does not erase an error reported while it was running."""
+    flaky_pipeline(service, portal, FlakyChecks(TimeoutError())).run_once()
+
+    class FailedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            service.set_status(lista_rendicion, Status.ERROR, "motivo externo")
+            return super().__call__(request_id)
+
+    flaky_pipeline(service, portal, FailedMeanwhile(None)).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status.ERROR
+    assert view.error_message == "motivo externo"
+    assert "consulta_recuperada" not in [e.kind for e in service.repo.events(lista_rendicion)]
+
+
 def test_new_submission_starts_without_old_poll_failure(
     service: RendicionService, lista_rendicion: int
 ) -> None:

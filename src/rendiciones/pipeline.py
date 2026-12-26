@@ -288,14 +288,13 @@ class Pipeline:
         rendicion: RendicionView,
         request_id: str,
     ) -> StatusResult | None:
-        """Ask the portal; None when the check failed (reported, the rendición stays sent)."""
+        """Ask the portal; None when the check failed or the status changed meanwhile."""
         try:
             status = client.check_status(request_id)
         except Exception as exc:
             if isinstance(exc, SessionExpiredError):
                 self._expired.add(portal.value)
-            # A result may have been reported from outside while the check was running.
-            if self.repo.get_rendicion(rendicion.id).status == rendicion.status:
+            if self._still_sent(rendicion):
                 report.poll_errors.append(rendicion.id)
                 self._note_poll(rendicion, portal, poll_error_text(exc))
             logger.warning(
@@ -305,8 +304,14 @@ class Pipeline:
                 type(exc).__name__,
             )
             return None
+        if not self._still_sent(rendicion):
+            return None
         self._note_poll(rendicion, portal, None)
         return status
+
+    def _still_sent(self, rendicion: RendicionView) -> bool:
+        """False when a result or error was reported from outside while the check was running."""
+        return self.repo.get_rendicion(rendicion.id).status == rendicion.status
 
     def _note_poll(self, rendicion: RendicionView, portal: Portal, problem: str | None) -> None:
         """Keep the last check's ``problem``; the history only gets an event when it changes."""
