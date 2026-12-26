@@ -157,29 +157,47 @@ function redraw(data) {
 
 let latest = 0;
 let shown = "";
+let shownYear = null;
+
+function setYear(year, years) {
+  const sorted = [...new Set([year, ...years])].sort((a, b) => b - a);
+  const select = $("#summary-year");
+  select.replaceChildren(...sorted.map((y) => el("option", { value: y }, y)));
+  select.value = String(year);
+}
+
+/** Keep the figures on screen when they are the ones that failed to refresh; else clear them. */
+function showError(message, year) {
+  if (year && year !== shownYear) {
+    setYear(year, [...$("#summary-year").options].map((option) => Number(option.value)));
+    $("#summary").replaceChildren();
+    shown = "";
+    shownYear = null;
+  }
+  const box = $("#summary-error");
+  box.textContent = `No se pudo cargar el resumen${year ? ` de ${year}` : ""}: ${message}`;
+  box.hidden = false;
+}
 
 /** Load the year in the URL, else the last one shown, else the one the server picks. */
 export async function showSummary() {
   const asked = Number(parseHash().params.get("year") || $("#summary-year").value);
-  const query = Number.isInteger(asked) && asked >= 1900 && asked <= 9999 ? `?year=${asked}` : "";
+  const year = Number.isInteger(asked) && asked >= 1900 && asked <= 9999 ? asked : null;
   const request = ++latest;
   try {
-    const data = await api("GET", `/api/summary${query}`);
+    const data = await api("GET", `/api/summary${year ? `?year=${year}` : ""}`);
     if (request !== latest || $("#view-resumen").hidden) return;
     history.replaceState(null, "", `#resumen?year=${data.year}`);
-    const years = [...new Set([data.year, ...data.years])].sort((a, b) => b - a);
-    const select = $("#summary-year");
-    select.replaceChildren(...years.map((y) => el("option", { value: y }, y)));
-    select.value = String(data.year);
+    setYear(data.year, data.years);
+    $("#summary-error").hidden = true;
     const fresh = JSON.stringify(data);
     if (fresh === shown) return;
     redraw(data);
     if (shown) announce(`Resumen de ${data.year}: ${fmtMoney(data.total.gastado)} gastado`);
     shown = fresh;
+    shownYear = data.year;
   } catch (err) {
-    if (request !== latest) return;
-    shown = "";
-    $("#summary").replaceChildren(el("p", { class: "error-msg", role: "alert" }, "No se pudo cargar el resumen: " + err.message));
+    if (request === latest) showError(err.message, year);
   }
 }
 

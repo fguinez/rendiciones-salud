@@ -98,7 +98,7 @@ def test_changes_year_with_the_keyboard(page: Page) -> None:
     """The year goes to the URL and to a screen-reader notice, and the select keeps the focus."""
     page.get_by_label("Año").focus()
 
-    page.keyboard.press("ArrowDown")
+    page.keyboard.type("2025")  # on macOS the arrows open the list instead of changing the year
 
     expect(page.locator(".sum-total")).to_have_text("$ 40.000gastado en 1 rendición")
     expect(page.get_by_label("Año")).to_be_focused()
@@ -146,6 +146,33 @@ def test_refresh_keeps_focus_and_scroll(page: Page, service: RendicionService, t
     expect(page.locator(target)).to_be_focused()
     expect(page.locator("#announcer")).to_have_text("Resumen de 2026: $ 120.000 gastado")
     assert table.evaluate("(box) => box.scrollLeft") == 60
+
+
+def test_failed_refresh_keeps_the_summary(page: Page) -> None:
+    """When a refresh fails, the figures and the focus stay, and the notice leaves on success."""
+    link = page.locator('a[data-focus-key="sum-borrador"]')
+    link.focus()
+    page.route("**/api/summary*", lambda route: route.abort())
+
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    expect(page.locator("#summary-error")).to_contain_text("No se pudo cargar el resumen de 2026")
+    expect(page.locator(".sum-total")).to_contain_text("$ 80.000")
+    expect(link).to_be_focused()
+    page.unroute("**/api/summary*")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.locator("#summary-error")).to_be_hidden()
+
+
+def test_failed_year_is_not_shown_as_another(page: Page) -> None:
+    """When another year fails to load, the select names it and no older figures stay."""
+    page.route("**/api/summary*", lambda route: route.abort())
+
+    page.evaluate("location.hash = '#resumen?year=2024'")
+
+    expect(page.locator("#summary-error")).to_contain_text("No se pudo cargar el resumen de 2024")
+    expect(page.get_by_label("Año")).to_have_value("2024")
+    expect(page.locator(".sum-total")).to_have_count(0)
 
 
 def test_empty_year_explains_itself(page: Page) -> None:
