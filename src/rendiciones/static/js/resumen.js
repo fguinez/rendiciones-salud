@@ -189,11 +189,12 @@ export async function showSummary() {
     if (request !== latest || $("#view-resumen").hidden) return;
     history.replaceState(null, "", `#resumen?year=${data.year}`);
     setYear(data.year, data.years);
+    const failed = !$("#summary-error").hidden;
     $("#summary-error").hidden = true;
     const fresh = JSON.stringify(data);
     if (fresh === shown) return;
     redraw(data);
-    if (shown) announce(`Resumen de ${data.year}: ${fmtMoney(data.total.gastado)} gastado`);
+    if (shown || failed) announce(`Resumen de ${data.year}: ${fmtMoney(data.total.gastado)} gastado`);
     shown = fresh;
     shownYear = data.year;
   } catch (err) {
