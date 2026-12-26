@@ -67,6 +67,7 @@ continúa).
 | `locking.py` | `flock` on `data/automation.lock` so only one process drives the browser |
 | `summary.py` | Yearly summary (pure): splits each monto into Colmena, Chubb, pending and out of pocket, which always add up to it |
 | `accounts.py`, `credentials.py` | Cuentas tab: Keychain credentials, login history, login jobs |
+| `deadlines.py` | Days left to send to Chubb (decided by `check_chubb_date`, as the submission), doubtful dates and the suggested date for Colmena; read-only |
 | `rut.py` | RUT parsing, check digit, formatting |
 | `automation/base.py` | `PortalClient`, `ColmenaClient`, `StatusResult`, `SubmissionResult` protocols |
 | `automation/loader.py` | Resolves `--clients` / `RENDICIONES_PORTAL_FACTORY`; aliases `fake`, `playwright` |
