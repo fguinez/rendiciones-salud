@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from rendiciones.automation.base import PortalState, StatusResult
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient, FakePortalClient
 from rendiciones.automation.loader import PortalConfigError, load_clients
+from rendiciones.db import utcnow
 from rendiciones.domain import DocRole, InvalidTransitionError, Status
 from rendiciones.pipeline import (
     Outcome,
@@ -75,6 +77,66 @@ def test_every_colmena_comprobante_is_attached_and_sent_to_chubb(
     assert view.status == Status.CHUBB_APROBADA
     assert len(view.bonificacion_documents) == 2
     assert len(chubb.submitted[0].bonificacion_documents) == 2
+
+
+def test_registering_the_same_request_again_keeps_its_date_and_comprobantes(
+    service: RendicionService,
+    lista_rendicion: int,
+    chubb: FakePortalClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Going on with a request after the duplicate guard loses nothing it already had."""
+    colmena = FakeColmenaClient(comprobantes=2)
+    failing = FakePortalClient("chubb", fail_submit=True)
+    Pipeline(service, colmena, failing).run_once()
+    before = service.repo.get_rendicion(lista_rendicion)
+    for target in (Status.BORRADOR, Status.LISTA, Status.ERROR, Status.LISTA):
+        service.set_status(lista_rendicion, target)
+    monkeypatch.setattr("rendiciones.pipeline.utcnow", lambda: utcnow() + timedelta(days=2))
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+
+    Pipeline(service, colmena, chubb).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status.CHUBB_APROBADA
+    assert view.colmena_submitted_at == before.colmena_submitted_at
+    assert chubb.submitted[0].bonificacion_documents == before.bonificacion_documents
+    assert colmena.downloads == ["COLMENA-00001"]
+
+
+def test_comprobante_attached_by_hand_before_approval_does_not_skip_the_download(
+    service: RendicionService, lista_rendicion: int, chubb: FakePortalClient, tmp_path: Path
+) -> None:
+    """One comprobante attached while the request is pending never hides the others."""
+    colmena = FakeColmenaClient(comprobantes=2)
+    record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+    [first, _] = colmena.download_bonificaciones("COLMENA-00001", tmp_path)
+    service.attach_file(lista_rendicion, first, first.name, DocRole.BONIFICACION_COLMENA)
+
+    Pipeline(service, colmena, chubb).run_once()
+
+    assert len(chubb.submitted[0].bonificacion_documents) == 2
+
+
+@pytest.mark.parametrize(("request_id", "kept"), [("CHUBB-1", True), ("CHUBB-2", False)])
+def test_chubb_submission_date_only_changes_with_the_request(
+    service: RendicionService,
+    lista_rendicion: int,
+    monkeypatch: pytest.MonkeyPatch,
+    request_id: str,
+    kept: bool,
+) -> None:
+    """The same N° keeps the date of its first registration; a new one gets its own."""
+    Pipeline(service, FakeColmenaClient(), FakePortalClient("chubb", fail_submit=True)).run_once()
+    service.set_status(lista_rendicion, Status.COLMENA_APROBADA)
+    first = record_submission(service, lista_rendicion, Portal.CHUBB, "CHUBB-1").chubb_submitted_at
+    record_result(service, lista_rendicion, Portal.CHUBB, Outcome.REJECTED)
+    service.set_status(lista_rendicion, Status.COLMENA_APROBADA)
+    monkeypatch.setattr("rendiciones.pipeline.utcnow", lambda: utcnow() + timedelta(days=2))
+
+    again = record_submission(service, lista_rendicion, Portal.CHUBB, request_id)
+
+    assert (again.chubb_submitted_at == first) is kept
 
 
 def test_submitted_rendicion_has_absolute_paths(
