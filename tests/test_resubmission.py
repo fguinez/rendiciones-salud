@@ -217,6 +217,52 @@ def test_refusal_advice_works_through_the_state_machine(
     assert result.deleted_rendiciones == [target]
 
 
+@pytest.mark.parametrize("portal", PORTALS)
+def test_interrupted_send_advice_works_through_the_state_machine(
+    service: RendicionService, lista_rendicion: int, portal: str
+) -> None:
+    """The documents return to the interrupted rendición, which then takes its N°."""
+    colmena, failing = FakeColmenaClient(), FakePortalClient("chubb", fail_submit=True)
+    if portal == "chubb":
+        Pipeline(service, colmena, failing).run_once()
+        service.set_status(lista_rendicion, Status.COLMENA_APROBADA)
+    interrupt(service, lista_rendicion, portal)
+    back_to_borrador(service, lista_rendicion)
+    target = split(service, lista_rendicion)
+    with pytest.raises(PortalError) as refusal:
+        check(service, portal, target, PortalState.REJECTED)
+
+    docs = [d.id for d in service.repo.get_rendicion(target).documents]
+    service.move_documents(docs, lista_rendicion)
+    ready(service, lista_rendicion)
+    if portal == "chubb":
+        record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00001")
+        Pipeline(service, colmena, failing).run_once()
+        service.set_status(lista_rendicion, Status.COLMENA_APROBADA)
+    view = record_submission(service, lista_rendicion, Portal(portal), "NUEVA-1")
+
+    assert view.status == Status(f"{portal}_enviada")
+    assert f"a la rendición {lista_rendicion} (ambas en borrador)" in str(refusal.value)
+    assert ("primero el N° de Colmena" in str(refusal.value)) is (portal == "chubb")
+    assert len(str(refusal.value)) <= 500
+
+
+def test_number_of_two_rendiciones_ties_the_documents_of_both(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """One request registered on two rendiciones also blocks a boleta that leaves the second."""
+    second = split(service, lista_rendicion)
+    for rendicion_id in (lista_rendicion, second):
+        ready(service, rendicion_id)
+        record_submission(service, rendicion_id, Portal.COLMENA, "COLMENA-00001")
+    back_to_borrador(service, second)
+
+    target = merge(service, second)
+
+    with pytest.raises(PortalError, match="COLMENA-00001"):
+        check(service, "colmena", target, PortalState.PENDING)
+
+
 @pytest.mark.parametrize("reuse", REUSES)
 def test_refusal_fits_in_the_stored_error(
     service: RendicionService, sent_rendicion: int, reuse: Reuse
