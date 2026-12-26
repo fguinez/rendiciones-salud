@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import threading
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -181,6 +182,32 @@ def test_batch_being_grouped_is_in_use(
 
     assert adopted == [False]
     assert len(grouping.created) == 1
+
+
+def test_simultaneous_groupings_of_a_batch_leave_no_empty_rendicion(
+    service: RendicionService, ingest: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two group requests for one batch, as from two quick retries, group it once."""
+    doc_id = ingest("receta", batch="b1")
+    read_pending = service.repo.ungrouped_documents
+    rival = threading.Thread(target=service.group_pending, args=("b1",))
+    rival_read = threading.Event()
+
+    def read_while_rival_groups(batch_id: str | None = None) -> list[domain.DocumentView]:
+        pending = read_pending(batch_id)
+        if threading.current_thread() is rival:
+            rival_read.set()
+        else:
+            rival.start()
+            rival_read.wait(timeout=0.3)
+        return pending
+
+    monkeypatch.setattr(service.repo, "ungrouped_documents", read_while_rival_groups)
+    grouping = service.group_pending("b1")
+    rival.join()
+
+    assert [r.id for r in service.repo.list_rendiciones()] == grouping.created
+    assert service.repo.get_document(doc_id).rendicion_id == grouping.created[0]
 
 
 def test_group_pending_builds_rendiciones(

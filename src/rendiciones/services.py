@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -98,6 +99,7 @@ class RendicionService:
         self.store = FileStore(settings.files_dir, settings.tmp_dir, settings.max_upload_bytes)
         self.classifier = classifier
         self.batches = BatchActivity()
+        self._grouping = threading.Lock()
 
     # ------------------------------------------------------------------ ingest
 
@@ -184,8 +186,12 @@ class RendicionService:
     # ---------------------------------------------------------------- grouping
 
     def group_pending(self, batch_id: str | None = None) -> GroupingResult:
-        """Group ungrouped documents, possibly joining existing borrador rendiciones."""
-        with self.batches.track(batch_id):
+        """Group ungrouped documents, possibly joining existing borrador rendiciones.
+
+        One grouping runs at a time: two reading the same documents would both create
+        rendiciones for them and leave one empty.
+        """
+        with self.batches.track(batch_id), self._grouping:
             return self._group_pending(batch_id)
 
     def _group_pending(self, batch_id: str | None) -> GroupingResult:
