@@ -857,6 +857,15 @@ class Repository:
                     rendicion.id,
                 ),
             ).fetchall()
+            # A N° registered after a deleted rendición had it may have no files linked.
+            column = _REQUEST_COLUMNS[portal]
+            rows += conn.execute(
+                f"SELECT DISTINCT r.id, r.{column}, 1 FROM shared_documents ours "  # noqa: S608
+                "JOIN shared_documents theirs USING (document_id) "
+                "JOIN rendiciones r ON r.id = theirs.rendicion_id "
+                f"WHERE ours.rendicion_id = ? AND r.id != ? AND r.{column} IS NOT NULL",
+                (rendicion.id, rendicion.id),
+            ).fetchall()
             linked = [
                 self._linked_request(
                     conn, portal, rendicion, EarlierRequest(r[0], str(r[1]), bool(r[2]))

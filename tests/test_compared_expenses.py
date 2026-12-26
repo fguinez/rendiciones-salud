@@ -522,6 +522,24 @@ def _register(
     record_submission(service, rendicion_id, Portal.COLMENA, request_id)
 
 
+def test_number_recovered_on_a_new_rendicion_counts(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """Its files stay linked to the deleted sender, so they cannot be compared either."""
+    sender = home(upload(COPY))
+    _register(service, sender, "COLMENA-00001", clicks=True)
+    service.set_status(sender, Status.ERROR, error_message="x")
+    service.set_status(sender, Status.BORRADOR)
+    service.delete_rendicion(sender)
+    again = home(upload(COPY))
+    share(service, order, again)
+
+    _register(service, again, "COLMENA-00001", clicks=False)
+
+    with pytest.raises(PortalError, match="ya no están aquí"):
+        check(service, "colmena", home(order))
+
+
 def _resent(service: RendicionService, sender: int, upload: Upload, *, clicks: bool) -> int:
     """Send, get a rejection, replace the scan of the boleta and send again; the new scan."""
     _register(service, sender, "COLMENA-00001", clicks=clicks)
