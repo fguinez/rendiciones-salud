@@ -16,6 +16,7 @@ from datetime import date
 
 from rendiciones.bank import BankMovement
 
+# Bounds of the subset search only; exact single matches consider every candidate.
 MAX_CANDIDATES = 16
 MAX_GROUP = 6
 _SPACES_RE = re.compile(r"\s+")
@@ -56,8 +57,13 @@ def rut_in_glosa(description: str, rut: str) -> bool:
 
 
 def _best_group(candidates: Sequence[Expected], amount: int) -> tuple[Expected, ...] | None:
-    for size in range(1, min(MAX_GROUP, len(candidates)) + 1):
-        for group in itertools.combinations(candidates, size):
+    """Oldest exact single match, else the smallest group among the oldest candidates."""
+    for single in candidates:
+        if single.monto == amount:
+            return (single,)
+    groupable = candidates[:MAX_CANDIDATES]
+    for size in range(2, min(MAX_GROUP, len(groupable)) + 1):
+        for group in itertools.combinations(groupable, size):
             if sum(e.monto for e in group) == amount:
                 return group
     return None
@@ -77,7 +83,7 @@ def match_transfers(
     )
     matches: list[Match] = []
     for movement in transfers:
-        candidates = [e for e in pending if e.earliest <= movement.occurred_on][:MAX_CANDIDATES]
+        candidates = [e for e in pending if e.earliest <= movement.occurred_on]
         group = _best_group(candidates, movement.amount)
         if group is None:
             continue
