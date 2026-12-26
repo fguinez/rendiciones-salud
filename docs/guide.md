@@ -218,8 +218,8 @@ con la misma revisión que se hace antes de enviar.
 - Pasan a **Requiere atención** las que tienen 10 días o menos, las vencidas y las que no tienen
   fecha o la tienen en el futuro. La vista se puede ordenar por **Plazo para Chubb**.
 - Dice **fecha dudosa** si alguna boleta se reconoció con poca confianza o no tiene fecha, si hay
-  otra boleta con una fecha anterior o si la fecha no viene de una boleta. Se corrige o se
-  confirma en el panel; la confirmación deja de valer si cambian la fecha o los documentos. La
+  otra boleta con una fecha anterior, si la fecha no viene de una boleta o si quedó distinta a la
+  de los documentos sin que la hayas escrito tú. Se corrige o se confirma en el panel; la confirmación deja de valer si cambian la fecha o los documentos. La
   confianza mide el documento completo, así que una fecha mal leída puede pasar sin aviso:
   compárala siempre con la boleta.
 - Con al menos 5 aprobaciones de Colmena registradas, sugiere **enviar a Colmena a más

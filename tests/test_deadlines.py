@@ -19,7 +19,7 @@ from rendiciones.cli import main
 from rendiciones.config import Settings
 from rendiciones.db import Repository
 from rendiciones.deadlines import DeadlineState, chubb_deadline, date_doubt, usual_colmena_wait
-from rendiciones.domain import DocRole, DocType, DocumentEdit, RendicionView, Status
+from rendiciones.domain import DateReview, DocRole, DocType, DocumentEdit, RendicionView, Status
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 from rendiciones.workflow import DEFAULT_WORKFLOW, build
@@ -188,7 +188,9 @@ def test_doubtful_dates(
     """A date read badly says so; one typed by hand is trusted unless a boleta is older."""
     boleta = next(d for d in view.documents if d.extraction.doc_type.is_payment)
     rendicion = replace(
-        _with_boleta(view, **changes), fecha_atencion=fecha or boleta.extraction.fecha
+        _with_boleta(view, **changes),
+        fecha_atencion=fecha or boleta.extraction.fecha,
+        date_review=DateReview(typed=fecha is not None),
     )
     if "doc_type" in changes:
         rendicion = replace(
@@ -419,6 +421,38 @@ def test_editing_a_document_elsewhere_voids_the_confirmation(
 
     assert other.id != view.id
     assert _doubt(service, view.id) == "hay una boleta con una fecha anterior"
+
+
+def test_a_date_left_behind_by_the_documents_is_a_doubt(
+    service: RendicionService, view: RendicionView
+) -> None:
+    """Typing the monto also freezes the fecha, which nobody typed; one typed is trusted."""
+    assert view.fecha_atencion is not None
+    boleta = next(d for d in view.documents if d.extraction.doc_type.is_payment)
+    later = view.fecha_atencion + timedelta(days=30)
+    service.edit(view.id, monto=28000)
+    service.edit_document(boleta.id, DocumentEdit.build(fecha=later))
+    left_behind = service.repo.get_rendicion(view.id)
+
+    service.edit(view.id, fecha_atencion=view.fecha_atencion)
+
+    assert left_behind.fecha_atencion == view.fecha_atencion
+    assert date_doubt(left_behind) == "no coincide con los documentos"
+    assert _doubt(service, view.id) is None
+
+
+def test_recomputing_forgets_the_typed_date(service: RendicionService, view: RendicionView) -> None:
+    """After recalcular, a later edit of only the monto does not make the fecha a typed one."""
+    assert view.fecha_atencion is not None
+    boleta = next(d for d in view.documents if d.extraction.doc_type.is_payment)
+    service.edit(view.id, fecha_atencion=view.fecha_atencion - timedelta(days=1))
+    service.recompute(view.id)
+    service.edit(view.id, monto=28000)
+
+    later = view.fecha_atencion + timedelta(days=30)
+    service.edit_document(boleta.id, DocumentEdit.build(fecha=later))
+
+    assert _doubt(service, view.id) == "no coincide con los documentos"
 
 
 def test_moving_a_document_out_and_back_keeps_the_confirmation(
