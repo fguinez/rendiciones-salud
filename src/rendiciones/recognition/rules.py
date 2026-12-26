@@ -288,7 +288,7 @@ ZERO_RE = re.compile(r"(?<![\d.,])0\s*$")
 NOT_THE_PRICE_RE = re.compile(
     r"EFECTIVO|VUELTO|PUNTOS|DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO|\$\s*-|-\s*\$"
 )
-DISCOUNT_RE = re.compile(r"DESCUENTO|DE?S?CTO|OFERTA|CONVENIO|PROMO")
+DISCOUNT_RE = re.compile(r"DESCUENTO|DE?S?CTO|OFERTA|PROMO|SUB[\s.-]*TOTAL")
 # With these, "A PAGAR" is what is left to pay, not the price.
 PARTLY_PAID_RE = re.compile(
     r"(?<![A-Z])(?:ABON(?:O|AD)|APORTE|BONIF|BONO|COPAGO|PAGAD|SALDO|ANTICIPO)"
@@ -516,7 +516,7 @@ def _fallback_total(
         if max(prices + bonif, default=0) <= total:
             return total
         is_total = any(
-            "TOTAL" in line and int(match.group(1)) == total
+            "TOTAL" in line and "PAGAR" not in line and int(match.group(1)) == total
             for line in lines
             if (match := PLAIN_TOTAL_RE.search(line)) is not None
         )
@@ -608,6 +608,7 @@ def extract_amount(lines: list[str], doc_type: DocType) -> tuple[int | None, int
             continue
         if is_bonif:
             bonif.append(amounts[-1])
+            prices.extend(amounts[:-1])
             continue
         prices.extend(amounts)
         if is_honorarios:
