@@ -841,7 +841,8 @@ class Repository:
             rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
             review = reviews.get(rid, DateReview())
             if row["kind"] == "fecha_confirmada":
-                sources = frozenset((i, kind, _d(fecha)) for i, kind, fecha in detail["documents"])
+                seen = detail.get("documents", [])  # absent in this feature's first events
+                sources = frozenset((i, kind, _d(fecha)) for i, kind, fecha in seen)
                 reviews[rid] = replace(review, confirmed=_d(detail["fecha"]), documents=sources)
             elif row["kind"] == "valores_desbloqueados":
                 reviews[rid] = replace(review, typed=False)

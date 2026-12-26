@@ -423,6 +423,20 @@ def test_editing_a_document_elsewhere_voids_the_confirmation(
     assert _doubt(service, view.id) == "hay una boleta con una fecha anterior"
 
 
+def test_a_confirmation_without_its_documents_does_not_count(
+    service: RendicionService, view: RendicionView
+) -> None:
+    """The first confirmations recorded only ids: they are asked again, and nothing breaks."""
+    assert view.fecha_atencion is not None
+    with service.repo.connect() as conn:
+        conn.execute("UPDATE documents SET confidence = 0.5")
+    detail = {"fecha": view.fecha_atencion.isoformat(), "document_ids": [1, 2]}
+
+    service.repo.add_event(view.id, "fecha_confirmada", detail)
+
+    assert [date_doubt(r) for r in service.repo.list_rendiciones()] == ["se leyó con dudas"]
+
+
 def test_a_date_left_behind_by_the_documents_is_a_doubt(
     service: RendicionService, view: RendicionView
 ) -> None:
