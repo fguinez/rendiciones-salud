@@ -19,10 +19,12 @@ from rendiciones.recognition.llm import AnthropicClassifier, parse_llm_payload
 from rendiciones.recognition.rules import (
     RuleBasedClassifier,
     extract_amount,
+    extract_date,
     extract_from_text,
     find_dates,
     normalize_text,
     parse_amount,
+    suggest_prestacion,
 )
 from rendiciones.recognition.text import extract_text
 
@@ -186,6 +188,235 @@ def test_rules_provider_name_from_header() -> None:
     assert result.provider_name == "LABORATORIO CLÍNICO DEMO SPA"
 
 
+def test_rules_provider_name_skips_title_and_folio() -> None:
+    """The document title and number above the RUT are not taken as the issuer's name."""
+    text = fixture_text("boleta_honorarios_sii")
+
+    result = extract_from_text(text)
+
+    assert result.provider_name == "TERAPEUTA FICTICIA DE PRUEBA"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("BOLETA ELECTRÓNICA\nTELÉFONO: 221234567", None),
+        ("BOLETA ELECTRÓNICA\nTELÉFONO N° 221234567", None),
+        ("BOLETA ELECTRÓNICA\nAV. EJEMPLO N° 1234", None),
+        ("BOLETA ELECTRÓNICA\nLOS EJEMPLOS Nº 1234, OFICINA 501", None),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nAV. EJEMPLO\nN° 1234", None),
+        ("BOLETA ELECTRÓNICA\nOFICINA N° 501\nRes. Ex. N° 83 de 30/08/2004", None),
+        ("BOLETA ELECTRÓNICA\nPresupuesto N° 777", None),
+        ("BOLETA ELECTRÓNICA\nN° 76.123.456-0", None),
+        ("AV. EJEMPLO N° 1234\nTELÉFONO: 221234567\nBOLETA ELECTRÓNICA\nN° 4501", "4501"),
+        ("AV. EJEMPLO N° 1234 BOLETA ELECTRÓNICA N° 4501 FONO 221234567", "4501"),
+        ("AV. EJEMPLO N° 1234\nN° Boleta: 4501", "4501"),
+        ("BOLETA\nAV. EJEMPLO N° 1234\nFOLIO: 0004501", "4501"),
+        ("BOLETA DE VENTAS Y SERVICIOS NO AFECTA Nº 4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4.501", "4501"),
+        ("BOLETA ELECTRÓNICA N°\n4501", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nN° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0 N° 4501 Fecha: 03/10/2026", "4501"),
+        ("BOLETA ELECTRÓNICA\nResolución Exenta N° 83 de 2004", None),
+        ("BOLETA ELECTRÓNICA - N° 4501\nResolución Exenta N° 83 de 2004", "4501"),
+        ("BOLETA (ELECTRÓNICA) | N° 4501", "4501"),
+        ("BOLETA DE ATENCIÓN MÉDICA N° 4501", "4501"),
+        ("BOLETA DE PRESTACIÓN DE SERVICIOS DE TERCEROS ELECTRÓNICA N° 4501", "4501"),
+        ("BOLETA DE HONORARIOS MÉDICOS ELECTRÓNICA, N° 4501", "4501"),
+        ("R.U.T.: 76.123.456-0\nN° 4501\nDETALLE BOLETA\nATENCIÓN N° 1", "4501"),
+        ("BOLETA ELECTRÓNICA\nR.U.T.: 76.123.456-0\nN° 4501\nFolio atención N° 88", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFOLIO\n1 CONSULTA", "4501"),
+        ("BOLETAELECTRONICAN°4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501-0", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501-03/10/2026", "4501"),
+        ("BOLETA ELECTRÓNICA N° 03/10/2026", None),
+        ("N° 4501 BOLETA ELECTRÓNICA", "4501"),
+        ("BOLETA ELECTRÓNICA\nAV. EJEMPLO\n| N° 4501 |\nS.I.I. - SANTIAGO", "4501"),
+        ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nAnula Boleta N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nGIRO SALUD\nN° 4501\nReferencia\nBoleta N° 100", "4501"),
+        ("COMPROBANTE DE BONIFICACIÓN\nRef. Boleta N° 4501", "4501"),
+        ("BOLETA DE VENTAS Y SERVICIOS NO AFECTOS O EXENTOS DE IVA ELECTRÓNICA N° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 45O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45 O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45.O1", None),
+        ("BOLETA ELECTRÓNICA\nN° 45 01", None),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nPago de Factura N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nSegún Boleta N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFolio médico 777", "4501"),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO\nN° 4501\nFolio: 777", None),
+        ("BOLETA ELECTRÓNICA\nCLÍNICA DEMO N° 4501\nFolio: 777", None),
+        ("BOLETA ELECTRÓNICA\nN° 4501 SANTIAGO\nPago de Factura N° 100", "4501"),
+        ("BOLETA ELECTRÓNICA\nAV. EJEMPLO 1234   N° 4501\nPago de Factura N° 100", None),
+        ("BOLETA ELECTRÓNICA\nCENTRO MÉDICO\nN° 4501", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501 - 05 de octubre de 2026", "4501"),
+        ("BOLETA ELECTRÓNICA N°\n4501 CLÍNICA DEMO", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501 12 HEMOGRAMA\nFolio: 777", None),
+        ("N° 4501 SANTIAGO\nBOLETA ELECTRÓNICA\nFactura N° 100", None),
+        ("CLÍNICA DEMO N° 4501\nBOLETA ELECTRÓNICA\nFolio: 777", None),
+        ("AV. EJEMPLO N° 1234\nBOLETA ELECTRÓNICA\nFolio: 4501", "4501"),
+        ("Presupuesto N° 777\nBOLETA ELECTRÓNICA\nFolio: 4501", "4501"),
+        ("BOLETA ELECTRÓNICA\nFOLIO MÉDICO 777", None),
+        ("BOLETA ELECTRÓNICA N°\n1 CONSULTA", None),
+        ("BOLETA ELECTRÓNICA N°\n28.000", None),
+        ("BOLETA ELECTRÓNICA N° 45_01", None),
+        ("BOLETA ELECTRÓNICA N° 45-01", None),
+        ("BOLETA ELECTRÓNICA N° 45. 01", None),
+        ("BOLETA ELECTRÓNICA N° 450 1", None),
+        ("BOLETA ELECTRÓNICA N° 4501 12 DE OCTUBRE DE 2026", "4501"),
+        ("BOLETA ELECTRÓNICA N° 4501 10:30", "4501"),
+        ("BOLETA ELECTRÓNICA\nPresupuesto\nN° 777", None),
+        ("ORDEN MÉDICA N° 88\nSe solicita: Hemograma", "88"),
+        ("ORDEN DE EXÁMENES N° 88\nSe solicita: Hemograma", "88"),
+        ("INFORME DE LABORATORIO N° 88\nHemograma", "88"),
+        ("INFORME DE RESULTADOS\nOrden de laboratorio N° 12\nInforme N° 88", "88"),
+        ("BOLETA ELECTRÓNICA\nOrden de exámenes N° 777", None),
+        ("BOLETA ELECTRÓNICA\nPSICÓLOGA\nReg. N° 777\nBOLETA N° 4501", "4501"),
+    ],
+)
+def test_rules_folio_needs_a_document_context(text: str, expected: str | None) -> None:
+    """Folios come from a document label; street, phone and office numbers are ignored."""
+    result = extract_from_text(text)
+
+    assert result.folio == expected
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["FECHA DE ATENCIÓN:", "PAGAR HASTA 04/11/2026"],
+        ["FECHA DE ATENCIÓN:", "CONTROL 01/09/2026"],
+        ["FECHA DE ATENCIÓN:", "F. NAC. 01/02/2001"],
+        ["FECHA DE ATENCIÓN AGENDADA: 01/09/2026"],
+        ["PROX FECHA ATENCIÓN: 01/09/2026"],
+        ["VENCE 01/09/2026 FECHA ATENCIÓN"],
+        ["FECHA DE ATENCIÓN: 05/11/2026"],
+        ["FECHA ATENCIÓN ANTERIOR", "01/09/2026 CONSULTA"],
+        ["PRIMERA FECHA DE ATENCIÓN: 01/09/2026"],
+    ],
+    ids=[
+        "due-date",
+        "control",
+        "birth",
+        "scheduled",
+        "next",
+        "date-before",
+        "after-emission",
+        "previous",
+        "first",
+    ],
+)
+def test_extract_date_keeps_emission_over_doubtful_atencion(lines: list[str]) -> None:
+    """A date that may not be the fecha de atención never replaces the emission date."""
+    norm_lines = [normalize_text(line) for line in ["FECHA EMISIÓN: 05/10/2026", *lines]]
+
+    result = extract_date(norm_lines)
+
+    assert result == date(2026, 10, 5)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["VENCE 04/11/2026"],
+        ["F. NAC. 01/02/2001"],
+        ["FECHA DE NACIMIENTO", "01/02/2001"],
+        ["VENCIMIENTO FECHA EMISION", "05/11/2026 05/10/2026"],
+        ["FECHA EMISION:", "FECHA VENCIMIENTO:", "05/10/2026", "05/11/2026"],
+        ["FECHA: L5/10/2026"],
+        ["FECHA: 1 5/10/2026"],
+        ["FECHA: 05/10/20 26"],
+        ["FECHA EMISION: 05/10/2026", "FECHA ATENCION DR. FICTICIO 01/10/2026"],
+    ],
+)
+def test_extract_date_ignores_unrelated_or_broken_dates(lines: list[str]) -> None:
+    """A due date, a birth date or a date broken by OCR leaves the fecha empty."""
+    result = extract_date(lines)
+
+    assert result is None
+
+
+def test_rules_folio_label_padded_with_spaces() -> None:
+    """Column padding around labels neither hides the number nor stalls the regexes."""
+    pad = " " * 5000
+    text = f"N°{pad}X\nRUT 76.123.456-0\nBOLETA ELECTRÓNICA{pad}\nFOLIO{pad}N°{pad}4501"
+
+    result = extract_from_text(text)
+
+    assert result.folio == "4501"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["FECHA EMISIÓN: 05/10/2026", "FECHA ATENCIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN: 05/10/2026 FECHA DE ATENCIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN  FECHA ATENCIÓN", "05/10/2026  01/10/2026"],
+        ["FECHA: 05/10/2026", "FECHA Y HORA DE LA PRESTACIÓN:", "01/10/2026 10:30"],
+        ["FECHA ATENCIÓN: JUEVES 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["FECHA ATENCIÓN (DD/MM/AAAA): 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["PACIENTE SOLICITANTE FECHA ATENCIÓN 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["CLÍNICA NACIONAL FECHA ATENCIÓN: 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        ["PACIENTE DE PRUEBA FECHA ATENCIÓN: 01/10/2026", "FECHA EMISIÓN: 05/10/2026"],
+        [
+            "FECHA ATENCIÓN  PRESTACIÓN  VALOR",
+            "01/10/2026  CONSULTA  $ 28.000",
+            "FECHA EMISIÓN: 05/10/2026",
+        ],
+        ["FECHA ATENCIÓN:", "FECHA EMISIÓN: 01/10/2026"],
+        ["FECHA EMISIÓN: 01/10/2026", "FECHA ATENCIÓN:", "Res. Ex. N° 83 de 30/08/2004"],
+        ["FECHA EMISIÓN: 01/10/2026", "PRÓXIMA  FECHA DE ATENCIÓN: 20/11/2026"],
+        ["IMPRESO 07/10/2026", "FECHA EMISIÓN  VENCIMIENTO", "01/10/2026  VENCE 05/11/2026"],
+    ],
+    ids=[
+        "two-lines",
+        "one-line",
+        "table",
+        "split-label",
+        "weekday",
+        "format-hint",
+        "requesting-patient",
+        "clinic-before",
+        "patient-before",
+        "table-with-other-columns",
+        "empty-atencion",
+        "atencion-then-resolution",
+        "next-appointment",
+        "due-date-column",
+    ],
+)
+def test_extract_date_prefers_atencion(lines: list[str]) -> None:
+    """The fecha de atención wins over an earlier emission date, which remains the fallback."""
+    norm_lines = [normalize_text(line) for line in lines]
+
+    result = extract_date(norm_lines)
+
+    assert result == date(2026, 10, 1)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("SEGURO ACCIDENTAL", None),
+        ("ZONA OCCIDENTAL", None),
+        ("CORINA EJEMPLO", None),
+        ("Atención dental", TipoPrestacion.DENTAL),
+        ("Tratamientos dentales", TipoPrestacion.DENTAL),
+        ("Orina completa", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("0309022ORINA COMPLETA", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("CLINICADENTAL", TipoPrestacion.DENTAL),
+        ("Fisiokinesiterapia", TipoPrestacion.OTROS_PROFESIONALES),
+        ("0301HEMOGRAMA", TipoPrestacion.EXAMENES_LABORATORIO),
+        ("Neuropsicóloga", TipoPrestacion.OTROS_PROFESIONALES),
+        ("Teleconsulta", TipoPrestacion.CONSULTA_MEDICA),
+    ],
+)
+def test_suggest_prestacion_matches_whole_words(line: str, expected: TipoPrestacion | None) -> None:
+    """Keywords inside unrelated words are ignored; plurals and compounds still count."""
+    result = suggest_prestacion(normalize_text(line), DocType.BOLETA_ELECTRONICA)
+
+    assert result == expected
+
+
 def test_rules_empty_text_is_otro() -> None:
     """Documents without text (e.g. failed OCR) are classified as ``otro`` with 0 confidence."""
     result = extract_from_text("   \n  ")
@@ -219,8 +450,21 @@ def test_find_dates(line: str, expected: list[date]) -> None:
         (["Total Honorarios $:", "40.000", "Impto. Retenido:", "5.500"], 40000),
         (["Retención: $ 5.500", "Líquido a pagar: $ 34.500", "Total Honorarios $ 40.000"], 40000),
         (["Monto:", "RUT: 22.333.444-K"], None),
+        (["Total Honorarios S40.000", "Impto. Retenido: 5.500", "Total: 34.500"], None),
+        (["Total Honorarios: 40000", "Impto. Retenido: 5.500", "Total: 34.500"], 40000),
+        (["Total Honorarios $:", "40000", "Impto. Retenido: 5500", "Total: 34500"], None),
     ],
-    ids=["sii-inline", "no-currency", "split-label", "split-with-retention", "net-first", "rut"],
+    ids=[
+        "sii-inline",
+        "no-currency",
+        "split-label",
+        "split-with-retention",
+        "net-first",
+        "rut",
+        "ocr-letter",
+        "no-dots",
+        "no-dots-net",
+    ],
 )
 def test_extract_amount_honorarios(lines: list[str], expected: int | None) -> None:
     """The gross Total Honorarios is the amount; retention, líquido and RUTs are ignored."""
@@ -245,6 +489,63 @@ def test_extract_amount_other_documents(lines: list[str], expected: int) -> None
     norm_lines = [normalize_text(line) for line in lines]
 
     total, _ = extract_amount(norm_lines, DocType.FACTURA)
+
+    assert total == expected
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["Total $ 28,000"], 28000),
+        (["Total $ 28 000"], 28000),
+        (["Total 28,000"], 28000),
+        (["Total $ 1,250,000"], 1250000),
+        (["Total $ 28.000,00"], 28000),
+        (["Total $ 28.000.-"], 28000),
+        (["Total $ 28.O00"], None),
+        (["Total $ 28.0O0"], None),
+        (["Consulta $ 40.000", "Total $ 28.O00"], None),
+        (["Consulta $ 40.000", "Total", "$ 28.O00"], None),
+        (["Subtotal $ 40.000", "Descuento $ 12.000", "Total $ 28.000"], 28000),
+        (["Sub total: 40.000", "Total: 28.000"], 28000),
+        (["Subtotal $ 40.000"], 40000),
+        (["S. Total $ 40.000", "Total $ 28.000"], 28000),
+        (["Total descuento $ 12.000", "Total $ 8.000"], 8000),
+        (["Subtotal 40.000 Descuento 12.000 Total 28.000"], 28000),
+        (["Consulta $ 40.000", "Total menos descuento $ 28.000"], 28000),
+        (["Consulta $ 40.000", "Monto pagado $ 28.000"], 28000),
+        (["Consulta $ 40.000", "Total S28.000"], None),
+        (["Consulta $ 40.000", "Total a pagar 28.O00"], None),
+        (["Mi total: 45012", "Total $ 28.000"], 28000),
+        (["Consulta $ 40.000", "Total 28000"], 28000),
+        (["Subtotal 40000", "Descuento 12000", "Total 28000"], 28000),
+        (["Subtotal 40000", "Total a pagar 28000"], None),
+        (["Consulta $ 28.000", "Puntos total: 1200"], 28000),
+        (["Precio Descuento Total $ 40.000 $ 12.000 $ 28.000"], 28000),
+        (["Total $ 990 105 puntos"], None),
+        (["Total $ 28. 000"], None),
+        (["Total $ 28'000"], None),
+        (["Total $ 28-000"], None),
+        (["Total $ 28*000"], None),
+        (["Precio Descuento Total", "$ 40.000 $ 12.000 $ 28.000"], 28000),
+        (["Total $ Z8.000"], None),
+        (["Total $ 1.250 000"], None),
+        (["Detalle Total $ Observaciones", "Total $ 28.000"], 28000),
+        (["Total $ 28.000", "Monto autorizado, cod. 123 456"], 28000),
+        (["Monto neto $ 23.5Z9", "IVA $ 4.471", "Monto total $ 28.000"], 28000),
+        (["Monto total $ 28.000", "Monto exento $ O.-"], 28000),
+        (["Monto neto $ 23.5Z9", "IVA $ 4.471"], None),
+        (["Monto neto $ 23.5Z9", "Total IVA $ 4.471", "T0TAL $ 28.000"], None),
+        (["Monto exento a pagar $ 28.O00", "Total ahorro $ 5.000"], None),
+        (["Total neto $ 23.529", "Total $ 28.O00"], None),
+        (["Monto exento $ 5.000", "Monto afecto $ 23.O00"], None),
+    ],
+)
+def test_extract_amount_is_never_truncated(lines: list[str], expected: int | None) -> None:
+    """Every thousands separator counts, subtotals lose, and an unreadable total stays empty."""
+    norm_lines = [normalize_text(line) for line in lines]
+
+    total, _ = extract_amount(norm_lines, DocType.BOLETA_ELECTRONICA)
 
     assert total == expected
 

@@ -64,6 +64,23 @@ def test_group_pending_builds_rendiciones(
     assert service.repo.get_document(lentes).rendicion_id not in (None, lab.id)
 
 
+def test_boletas_sharing_an_address_are_claimed_separately(service: RendicionService) -> None:
+    """Two boletas of one provider with the same street number keep their own folio and monto."""
+    for folio, day, monto in [("4501", "03", "28.000"), ("4502", "10", "40.000")]:
+        text = (
+            "LABORATORIO CLÍNICO DEMO SPA\nR.U.T.: 76.123.456-0\nAV. EJEMPLO N° 1234\n"
+            f"TELÉFONO: 221234567\nBOLETA ELECTRÓNICA\nN° {folio}\n"
+            f"Fecha Emisión: {day}/10/2026\nMONTO TOTAL $ {monto}"
+        )
+        service.ingest(io.BytesIO(render_pdf(text)), f"{folio}.pdf", None, "b1")
+
+    grouping = service.group_pending("b1")
+
+    rendiciones = [service.repo.get_rendicion(rid) for rid in grouping.created]
+    assert sorted(r.monto or 0 for r in rendiciones) == [28000, 40000]
+    assert all(len(r.documents) == 1 for r in rendiciones)
+
+
 def test_weekly_boletas_honorarios_get_one_rendicion_each(service: RendicionService) -> None:
     """Weekly SII boletas de honorarios in one folder become separate rendiciones with monto."""
     template = fixture_text("boleta_honorarios_sii")
