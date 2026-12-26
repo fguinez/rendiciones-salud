@@ -165,6 +165,8 @@ class DocumentPatchPayload(BaseModel):
 class SubmissionIn(BaseModel):
     """Report that a rendición was submitted to a portal."""
 
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     portal: Portal
     request_id: str = Field(min_length=1, max_length=120)
     raw: dict[str, Any] | None = None
