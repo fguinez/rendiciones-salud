@@ -165,7 +165,7 @@ def test_failed_refresh_keeps_the_summary(page: Page) -> None:
 
 
 def test_failed_year_is_not_shown_as_another(page: Page) -> None:
-    """When another year fails to load, the select names it and no older figures stay."""
+    """A year that fails to load is named, without older figures, and the next one is announced."""
     page.route("**/api/summary*", lambda route: route.abort())
 
     page.evaluate("location.hash = '#resumen?year=2024'")
@@ -173,6 +173,9 @@ def test_failed_year_is_not_shown_as_another(page: Page) -> None:
     expect(page.locator("#summary-error")).to_contain_text("No se pudo cargar el resumen de 2024")
     expect(page.get_by_label("Año")).to_have_value("2024")
     expect(page.locator(".sum-total")).to_have_count(0)
+    page.unroute("**/api/summary*")
+    page.get_by_label("Año").select_option("2025")
+    expect(page.locator("#announcer")).to_have_text("Resumen de 2025: $ 40.000 gastado")
 
 
 def test_empty_year_explains_itself(page: Page) -> None:
