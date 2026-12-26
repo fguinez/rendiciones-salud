@@ -11,7 +11,7 @@ import logging
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -92,6 +92,27 @@ class PipelineReport:
         return {k: list(v) for k, v in self.__dict__.items()}
 
 
+def _submitted_at(rendicion: RendicionView, portal: Portal, request_id: str) -> datetime | None:
+    """When ``request_id`` was first recorded, if it is the rendición's current request."""
+    if portal == Portal.COLMENA:
+        current, submitted = rendicion.colmena_request_id, rendicion.colmena_submitted_at
+    else:
+        current, submitted = rendicion.chubb_request_id, rendicion.chubb_submitted_at
+    return submitted if request_id == current else None
+
+
+def _has_comprobantes(rendicion: RendicionView) -> bool:
+    """Whether an earlier approval of its current Colmena request already left comprobantes."""
+    submitted, resolved = rendicion.colmena_submitted_at, rendicion.colmena_resolved_at
+    return (
+        rendicion.bonificacion_document is not None
+        and submitted is not None
+        and resolved is not None
+        and resolved >= submitted
+        and (rendicion.colmena_result or {}).get("outcome") == Outcome.APPROVED
+    )
+
+
 def record_submission(
     service: RendicionService,
     rendicion_id: int,
@@ -99,8 +120,12 @@ def record_submission(
     request_id: str,
     raw: dict[str, Any] | None = None,
 ) -> RendicionView:
-    """Mark a rendición as submitted to ``portal`` with the portal's request id."""
-    now = utcnow()
+    """Mark a rendición as submitted to ``portal`` with the portal's request id.
+
+    Registering its current request again keeps the original date: the comprobantes and
+    transfers that already arrived still belong to it.
+    """
+    now = _submitted_at(service.repo.get_rendicion(rendicion_id), portal, request_id) or utcnow()
     if portal == Portal.COLMENA:
         target, updates = (
             Status.COLMENA_ENVIADA,
@@ -316,7 +341,8 @@ class Pipeline:
                     continue
                 self._record(rendicion.id, Portal.COLMENA, Outcome.APPROVED, status)
                 report.colmena_approved.append(rendicion.id)
-                self._attach_bonificacion(rendicion.id, request_id)
+                if not _has_comprobantes(rendicion):
+                    self._attach_bonificacion(rendicion.id, request_id)
             except Exception as exc:
                 self._handle(report, Portal.COLMENA, rendicion.id, "Consulta a Colmena", exc)
 
