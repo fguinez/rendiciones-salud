@@ -140,9 +140,9 @@ Seguridad ante dobles envíos:
   anterior. El error dice qué rendición la envió: devuelve ahí los documentos (ambas en
   `borrador`), registra ese N° en la nueva si la otra ya no existe, o usa
   `--allow-duplicate ID`. Una foto o escaneo nuevo de la misma boleta es
-  otro archivo y no se reconoce. El bloqueo vale para todo archivo, también una orden médica:
-  si sirve para varias boletas, ponlas en la misma rendición o, si la orden quedó bloqueada,
-  sube otra foto de ella. Este registro (N° y huella del archivo, no su contenido)
+  otro archivo y no se reconoce. El bloqueo vale para todo archivo, salvo una orden médica que
+  compartiste a propósito (ver [Una orden médica para varias
+  rendiciones](#una-orden-médica-para-varias-rendiciones)). Este registro (N° y huella del archivo, no su contenido)
   queda en tu base local aunque elimines la rendición. De una
   rendición eliminada antes de actualizar a esta versión no queda registro: revisa el portal.
 - Una rendición solo puede quedar `lista` con tipo de prestación, fecha y monto; si al mover
@@ -165,6 +165,52 @@ curso pasa a `error` con el mensaje "inicia sesión desde Cuentas o con
 `rendiciones login colmena`" (o `chubb`) y ese portal se omite en el resto de la pasada.
 Después de iniciar sesión, devuelve la rendición a su estado anterior desde la interfaz o con
 `POST /api/rendiciones/{id}/status`.
+
+## Una orden médica para varias rendiciones
+
+Una misma orden médica puede respaldar varias boletas. En el panel de una rendición, abre
+**Más acciones** de la orden → **Usar también en…**, elige las otras rendiciones (en
+`borrador` o `lista`) y confirma que revisaste el archivo. La rendición de origen puede estar ya
+enviada. Bajo el documento se ve en qué otras rendiciones está.
+
+Una boleta nunca se comparte. La app relee el archivo y lo rechaza si:
+
+- no está marcado como orden médica, o al leerlo no se reconoce como tal;
+- tiene monto o folio, o menciona montos, un pago o una boleta en cualquier página;
+- no se puede leer completo: más de un 2 % de alguna página tiene algo impreso que no se logra leer,
+  el PDF trae formularios o notas, o son más de 5 páginas;
+- no está instalado Tesseract, que hace la lectura (tarda unos segundos por página).
+
+Ante la duda rechaza: una orden válida puede no pasar si la foto está torcida, borrosa o muestra la
+mesa, o si tiene una firma, un timbre o un logo grandes. Prueba con el PDF original o con un escaneo
+nítido y recortado.
+
+Compartir la orden no autoriza ningún envío. Si otra de las rendiciones que la usan ya se envió,
+aunque haya sido antes de agregarle la orden, esta queda pendiente, sin cambiar de estado, hasta que
+las compares: en su panel, **Comparar con #N** muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). La casilla para
+confirmar se activa cuando cada archivo se mostró o lo abriste. Míralos completos y confirma solo si
+son gastos distintos. También puedes compararlas antes de enviar la primera.
+
+- La pantalla advierte si se repite un folio, una fecha, un monto o el prestador, o si un PDF tiene
+  varias páginas y puede traer más de una boleta. Son pistas: que no haya ninguna no prueba que
+  los gastos sean distintos. El texto de una foto no se busca, así que míralas con cuidado.
+- La confirmación vale para esas dos rendiciones, ese portal y esos documentos. Se anula si en
+  cualquiera de las dos cambia un documento, folio, fecha, monto, prestador o tipo. Para Chubb se
+  compara de nuevo, porque recibe además los comprobantes de Colmena.
+- La pasada automática y la consola piden lo mismo: `run-pipeline` informa cuáles quedaron por
+  comparar (`uncompared`) y no las envía.
+- Si un archivo ya no está en el disco no se puede confirmar: vuelve a subir ese mismo archivo para
+  recuperarlo.
+- Si las une algo más que la orden (la misma boleta, por ejemplo) o ya no están los archivos que se
+  enviaron, no hay nada que confirmar: queda en `error`, como siempre. Si el portal muestra
+  rechazada la solicitud anterior, no hace falta comparar.
+
+Mientras se comparte, la orden no se puede mover, corregir ni eliminar. **Quitar de esta
+rendición**, o eliminar o separar una rendición, no la saca de las demás.
+
+**Si vuelves a una versión anterior de la app**, esta no conoce las órdenes compartidas: cada una
+aparece solo en su rendición de origen, y eliminar esa rendición ahí elimina la orden para todas.
+Antes de volver, respalda la carpeta de datos o quita la orden de las demás rendiciones.
 
 ## Verificación de abonos en el Banco de Chile (opcional)
 
@@ -272,7 +318,13 @@ Alternativamente, un agente externo que maneja el navegador puede usar la API RE
 | POST/DELETE | `/api/documents/{id}/move` · `/api/documents/{id}` | mover / eliminar documento |
 | PATCH | `/api/documents/{id}` | corregir campos extraídos de un documento |
 | POST | `/api/documents/move` | `{"document_ids": [...], "rendicion_id"}` mover varios (null = nueva) |
+| POST | `/api/documents/{id}/uses` | `{"rendicion_ids": [...], "confirmed_sha256"}` usar una orden médica en más rendiciones |
+| DELETE | `/api/documents/{id}/uses/{rendicion_id}` | quitar la orden compartida de una rendición |
+| GET | `/api/comparisons` | por rendición por enviar, las que usan la misma orden médica y si ya se compararon |
+| GET | `/api/rendiciones/{id}/comparisons/{otra}` | dos rendiciones con la misma orden, lado a lado, con advertencias y `token` |
+| POST | `/api/rendiciones/{id}/comparisons/{otra}` | `{"token"}` confirmar que son gastos distintos; 409 si algo cambió |
 | GET | `/api/documents/{id}/file` | ver archivo |
+| GET | `/api/documents/{id}/preview` | la imagen como JPEG, para los HEIC |
 
 Documentación OpenAPI en `http://127.0.0.1:8765/api/docs`.
 
@@ -296,6 +348,7 @@ src/rendiciones/
   storage.py       almacenamiento por sha256, dedupe, sniffing, saneo de rutas, 25 MB
   grouping.py      agrupación (mismo folio, prestador+fecha, carpeta, orden↔boleta)
   rut.py           validación de RUT
+  sharing.py       comparación de dos rendiciones con la misma orden médica
   recognition/     extracción de texto (pypdf, OCR tesseract), reglas, LLM opcional
   bank/            verificación de abonos: cartola.py (parseo de la cartola), matching.py
                    (calce glosa + suma de montos), expected.py (monto esperado),

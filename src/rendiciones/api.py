@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 import uuid
@@ -14,6 +15,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
@@ -38,12 +40,14 @@ from rendiciones.domain import (
     IncompleteRendicionError,
     InvalidTransitionError,
     RendicionView,
+    SharedDocumentError,
     Status,
     TipoPrestacion,
 )
 from rendiciones.locking import AutomationBusyError, AutomationLock
 from rendiciones.pipeline import Outcome, Portal, record_result, record_submission
 from rendiciones.recognition.base import Classifier
+from rendiciones.recognition.text import load_image
 from rendiciones.runner import (
     BankFactory,
     ClientsFactory,
@@ -104,6 +108,19 @@ class RestoreGroupingPayload(BaseModel):
 
     confidence: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=200)
+
+
+class ShareOrderPayload(BaseModel):
+    """More rendiciones for an orden médica, and the digest of the file the user confirmed."""
+
+    rendicion_ids: list[int] = Field(min_length=1, max_length=100)
+    confirmed_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DistinctPayload(BaseModel):
+    """Token of the comparison in which the user saw that the expenses are different."""
+
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class BulkMovePayload(BaseModel):
@@ -213,6 +230,7 @@ def document_json(doc: DocumentView) -> dict[str, Any]:
         "size": doc.size,
         "sha256": doc.sha256,
         "role": doc.role.value,
+        "used_in": list(doc.used_in) if doc.is_shared else [],
         "created_at": doc.created_at.isoformat(),
         **extraction_to_dict(doc.extraction),
         "edited_fields": sorted(doc.edited_fields),
@@ -251,6 +269,30 @@ def rendicion_json(r: RendicionView, workflow: Workflow) -> dict[str, Any]:
         "chubb_resolved_at": iso(r.chubb_resolved_at),
         "documents": [document_json(d) for d in r.documents],
         "progress": progress(r, workflow),
+    }
+
+
+def pair_json(service: RendicionService, rendicion_id: int, other_id: int) -> dict[str, Any]:
+    """Two rendiciones to compare them; ``token`` confirms exactly this."""
+    pair, warnings = service.pair(rendicion_id, other_id)
+    return {
+        "portal": pair.portal,
+        "token": pair.token,
+        "confirmed": pair.confirmed,
+        "warnings": warnings,
+        "sides": [
+            {
+                "rendicion_id": side.rendicion.id,
+                "status": side.rendicion.status.value,
+                "tipo_prestacion": side.rendicion.tipo_prestacion,
+                "fecha_atencion": side.rendicion.fecha_atencion,
+                "monto": side.rendicion.monto,
+                "documents": [
+                    {**document_json(d), "available": d.path.is_file()} for d in side.documents
+                ],
+            }
+            for side in pair.sides
+        ],
     }
 
 
@@ -343,6 +385,10 @@ def create_app(
 
     @app.exception_handler(NotEditableError)
     async def _not_editable(_: Request, exc: NotEditableError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(SharedDocumentError)
+    async def _shared(_: Request, exc: SharedDocumentError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(IncompleteRendicionError)
@@ -478,6 +524,25 @@ def create_app(
         doc = service.attach_file(rendicion_id, file.file, file.filename or "archivo", role)
         return document_json(doc)
 
+    @app.get("/api/comparisons")
+    def list_comparisons() -> dict[int, list[dict[str, Any]]]:
+        """Per rendición waiting to be sent, the ones that use the same orden médica."""
+        found = {r.id: service.comparisons(r) for r in service.repo.list_rendiciones()}
+        return {rid: [asdict(c) for c in all_] for rid, all_ in found.items() if all_}
+
+    @app.get("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
+    def compare(rendicion_id: int, other_id: int) -> dict[str, Any]:
+        """Two rendiciones that use the same orden médica, to tell their expenses apart."""
+        return pair_json(service, rendicion_id, other_id)
+
+    @app.post("/api/rendiciones/{rendicion_id}/comparisons/{other_id}")
+    def confirm_distinct(
+        rendicion_id: int, other_id: int, payload: DistinctPayload
+    ) -> dict[str, Any]:
+        """Confirm that both are different expenses, as seen in ``GET``; 409 if they changed."""
+        service.confirm_distinct(rendicion_id, other_id, payload.token)
+        return view(service.repo.get_rendicion(rendicion_id))
+
     @app.get("/api/rendiciones/{rendicion_id}/events")
     def events(rendicion_id: int) -> list[dict[str, Any]]:
         """History of a rendición."""
@@ -510,19 +575,50 @@ def create_app(
         """Move a document to another rendición or to a new one."""
         return view(service.move_document(doc_id, body.rendicion_id))
 
+    @app.post("/api/documents/{doc_id}/uses")
+    def share_order(doc_id: int, payload: ShareOrderPayload) -> dict[str, Any]:
+        """Use an orden médica in more rendiciones; refused if it may be a boleta."""
+        doc = service.share_order(doc_id, payload.rendicion_ids, payload.confirmed_sha256)
+        return document_json(doc)
+
+    @app.delete("/api/documents/{doc_id}/uses/{rendicion_id}")
+    def unshare_order(doc_id: int, rendicion_id: int) -> dict[str, Any]:
+        """Take a shared orden médica out of one rendición; the others keep it."""
+        service.unshare_order(doc_id, rendicion_id)
+        return {"removed_from": rendicion_id}
+
     @app.delete("/api/documents/{doc_id}")
     def delete_document(doc_id: int) -> dict[str, Any]:
         """Delete a document and its file."""
         service.delete_document(doc_id)
         return {"deleted": doc_id}
 
-    @app.get("/api/documents/{doc_id}/file")
-    def document_file(doc_id: int) -> FileResponse:
-        """Serve the stored file (inline)."""
+    def stored_document(doc_id: int) -> DocumentView:
         doc = service.repo.get_document(doc_id)
         if settings.files_dir.resolve() not in doc.path.resolve().parents:
             raise HTTPException(404, "Archivo no disponible")
+        if not doc.path.is_file():
+            raise HTTPException(404, "El archivo no está en el disco: vuelve a subirlo")
+        return doc
+
+    @app.get("/api/documents/{doc_id}/file")
+    def document_file(doc_id: int) -> FileResponse:
+        """Serve the stored file (inline)."""
+        doc = stored_document(doc_id)
         return FileResponse(doc.path, media_type=doc.mime, content_disposition_type="inline")
+
+    @app.get("/api/documents/{doc_id}/preview")
+    def document_preview(doc_id: int) -> Response:
+        """An image as JPEG, for the formats that browsers do not show (HEIC)."""
+        doc = stored_document(doc_id)
+        if not doc.mime.startswith("image/"):
+            raise HTTPException(415, "Solo las imágenes tienen esta vista previa")
+        jpeg = io.BytesIO()
+        try:
+            load_image(doc.path).save(jpeg, "JPEG", quality=90)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise HTTPException(415, "No se pudo leer la imagen") from exc
+        return Response(jpeg.getvalue(), media_type="image/jpeg")
 
     @app.get("/api/accounts")
     def list_accounts() -> list[dict[str, Any]]:

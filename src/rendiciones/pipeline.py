@@ -25,6 +25,7 @@ from rendiciones.automation.base import (
     SessionExpiredError,
     StatusResult,
     SubmissionResult,
+    UncomparedExpenseError,
 )
 from rendiciones.bank import BankClient, BankError, BankMovement
 from rendiciones.bank.expected import expected_transfer
@@ -84,6 +85,7 @@ class PipelineReport:
     abonos_waiting: list[int] = field(default_factory=list)
     abonos_missing: list[int] = field(default_factory=list)
     bank_errors: list[str] = field(default_factory=list)
+    uncompared: list[int] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, list[Any]]:
         """Plain dict for JSON / CLI output."""
@@ -272,6 +274,11 @@ class Pipeline:
             self._expired.add(portal.value)
         self._fail(report, rendicion_id, error_text(prefix, exc))
 
+    def _leave_uncompared(self, report: PipelineReport, rendicion_id: int) -> None:
+        """Keep its status: it goes in the next pass once a person compares it in the app."""
+        report.uncompared.append(rendicion_id)
+        logger.warning("rendicion %d not sent: expense not compared", rendicion_id)
+
     def _dry_run_result(
         self, report: PipelineReport, portal: Portal, rendicion_id: int, result: SubmissionResult
     ) -> None:
@@ -305,6 +312,8 @@ class Pipeline:
                     self.service, rendicion.id, Portal.COLMENA, result.request_id, result.raw
                 )
                 report.colmena_submitted.append(rendicion.id)
+            except UncomparedExpenseError:
+                self._leave_uncompared(report, rendicion.id)
             except Exception as exc:
                 if self.dry_run:
                     report.errors.append(rendicion.id)
@@ -380,6 +389,8 @@ class Pipeline:
                     self.service, rendicion.id, Portal.CHUBB, result.request_id, result.raw
                 )
                 report.chubb_submitted.append(rendicion.id)
+            except UncomparedExpenseError:
+                self._leave_uncompared(report, rendicion.id)
             except Exception as exc:
                 if self.dry_run:
                     report.errors.append(rendicion.id)

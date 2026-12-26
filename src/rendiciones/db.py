@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -22,9 +22,18 @@ from rendiciones.domain import (
     Event,
     Extraction,
     RendicionView,
+    SharedDocumentError,
     Status,
     TipoPrestacion,
     check_transition,
+)
+from rendiciones.sharing import (
+    Pair,
+    Side,
+    order_fields_problem,
+    pair_token,
+    require_unsent,
+    send_started,
 )
 
 SCHEMA = """
@@ -107,6 +116,19 @@ CREATE TABLE IF NOT EXISTS submitted_documents (
     PRIMARY KEY (rendicion_id, portal, request_id, sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_submitted_documents_sha ON submitted_documents(sha256);
+CREATE TABLE IF NOT EXISTS shared_documents (  -- every rendición using a shared orden médica
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    rendicion_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
+    PRIMARY KEY (document_id, rendicion_id)
+);
+CREATE TABLE IF NOT EXISTS distinct_expenses (  -- pairs a person compared and found different
+    portal TEXT NOT NULL,
+    low_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
+    high_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,  -- digest of the files and values they saw
+    confirmed_at TEXT NOT NULL,
+    PRIMARY KEY (portal, low_id, high_id)
+);
 CREATE TABLE IF NOT EXISTS bank_payments (
     rendicion_id INTEGER NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
     account TEXT NOT NULL,
@@ -170,6 +192,8 @@ WITH numbers AS (
 INSERT OR IGNORE INTO submitted_documents (rendicion_id, portal, request_id, sha256)
 SELECT r.rendicion_id, r.portal, r.request_id, d.sha256
 FROM requests r JOIN documents d ON d.rendicion_id = r.rendicion_id OR d.id IN (
+    SELECT document_id FROM shared_documents u WHERE u.rendicion_id = r.rendicion_id
+) OR d.id IN (
     SELECT j.value FROM events e, json_each(e.detail_json, '$.document_ids') j
     WHERE e.rendicion_id = r.rendicion_id AND e.kind = 'documento_quitado' AND e.id > r.event_id
 )
@@ -183,6 +207,16 @@ ORDER BY IIF(r.request_id = '', r.event_id, r.recorded)
 
 # Columns added after SCHEMA was first deployed; ALTERed into databases that predate them.
 _ADDED_COLUMNS = (("documents", "edited_fields_json", "TEXT NOT NULL DEFAULT '[]'"),)
+
+# ``documents.rendicion_id`` is one of the rendiciones of a shared document; the rest are here.
+_DOCUMENT_COLUMNS = """documents.*, (SELECT json_group_array(rendicion_id) FROM (
+    SELECT rendicion_id FROM shared_documents WHERE document_id = documents.id ORDER BY 1
+)) AS used_in"""
+_USES = """(SELECT id AS document_id, rendicion_id FROM documents WHERE rendicion_id IS NOT NULL
+    UNION SELECT document_id, rendicion_id FROM shared_documents)"""
+
+# A rendición lists its own documents before the shared orders.
+_DOCUMENT_ORDER = "documents.id IN (SELECT document_id FROM shared_documents), documents.id"
 
 _REQUEST_COLUMNS = {"colmena": "colmena_request_id", "chubb": "chubb_request_id"}
 _EDITABLE_FIELDS = ("tipo_prestacion", "fecha_atencion", "monto")
@@ -223,6 +257,8 @@ class EarlierRequest:
     rendicion_id: int
     request_id: str  # "" while an interrupted submission is unconfirmed
     rendicion_exists: bool = True
+    to_compare: tuple[int, ...] = ()  # only a shared orden médica links them: a person decides
+    files_missing: bool = False  # same, but what was sent is no longer here to compare
 
 
 class NotFoundError(LookupError):
@@ -278,7 +314,10 @@ class Repository:
     def find_document_by_sha(self, sha256: str) -> DocumentView | None:
         """Return the document with this digest, if already stored."""
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE sha256 = ?",  # noqa: S608
+                (sha256,),
+            ).fetchone()
         return self._doc(row) if row else None
 
     def add_document(
@@ -333,7 +372,10 @@ class Repository:
     def get_document(self, doc_id: int) -> DocumentView:
         """Return one document or raise NotFoundError."""
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id = ?",  # noqa: S608
+                (doc_id,),
+            ).fetchone()
         if row is None:
             raise NotFoundError(f"documento {doc_id}")
         return self._doc(row)
@@ -356,17 +398,100 @@ class Repository:
         marks = ",".join("?" for _ in rendicion_ids)
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM documents WHERE rendicion_id IN ({marks}) ORDER BY id",  # noqa: S608
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents "  # noqa: S608
+                f"WHERE rendicion_id IN ({marks}) ORDER BY id",
                 tuple(rendicion_ids),
             ).fetchall()
         return [self._doc(r) for r in rows]
 
     def set_document_rendicion(self, doc_id: int, rendicion_id: int | None) -> None:
-        """Assign a document to a rendición (or detach it)."""
+        """Assign a document to a rendición (or detach it), and to no other."""
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_unshared(conn, doc_id)
             conn.execute(
                 "UPDATE documents SET rendicion_id = ? WHERE id = ?", (rendicion_id, doc_id)
             )
+            conn.execute(
+                "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id IS NOT ?",
+                (doc_id, rendicion_id),
+            )
+
+    def move_documents(self, doc_ids: Sequence[int], rendicion_id: int) -> None:
+        """Move documents to one rendición, all or none; a shared one is refused."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for doc_id in doc_ids:
+                self._require_unshared(conn, doc_id)
+            conn.executemany(
+                "UPDATE documents SET rendicion_id = ? WHERE id = ?",
+                [(rendicion_id, doc_id) for doc_id in doc_ids],
+            )
+            conn.executemany(
+                "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id != ?",
+                [(doc_id, rendicion_id) for doc_id in doc_ids],
+            )
+
+    def _require_unshared(self, conn: sqlite3.Connection, doc_id: int) -> None:
+        """Refuse to change a document that was shared after the caller looked at it."""
+        row = conn.execute(
+            f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id = ?",  # noqa: S608
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"documento {doc_id}")
+        if self._doc(row).is_shared:
+            raise SharedDocumentError("El documento se acaba de compartir y no se modificó")
+
+    def share_document(self, confirmed: DocumentView, rendicion_ids: Sequence[int]) -> None:
+        """Let more rendiciones use a document, if it is still as it was when confirmed."""
+        doc_id = confirmed.id
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id = ?",  # noqa: S608
+                (doc_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"documento {doc_id}")
+            doc = self._doc(row)
+            if (doc.rendicion_id, doc.role, doc.extraction) != (
+                confirmed.rendicion_id,
+                confirmed.role,
+                confirmed.extraction,
+            ):
+                raise SharedDocumentError("El documento cambió mientras se revisaba: reintenta")
+            for rendicion_id in rendicion_ids:
+                require_unsent(self._require(conn, rendicion_id)["status"], rendicion_id)
+                self._event(
+                    conn, rendicion_id, "orden_compartida", None, None, {"document_id": doc_id}
+                )
+            conn.executemany(
+                "INSERT OR IGNORE INTO shared_documents VALUES (?, ?)",
+                [(doc_id, rid) for rid in (doc.rendicion_id, *rendicion_ids)],
+            )
+
+    def unshare_document(self, doc_id: int, rendicion_id: int) -> None:
+        """Stop using a shared document in one rendición; the others keep it."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            require_unsent(self._require(conn, rendicion_id)["status"], rendicion_id)
+            self._hand_over(conn, rendicion_id, doc_id)
+            conn.execute(
+                "DELETE FROM shared_documents WHERE document_id = ? AND rendicion_id = ?",
+                (doc_id, rendicion_id),
+            )
+
+    @staticmethod
+    def _hand_over(conn: sqlite3.Connection, rendicion_id: int, doc_id: int | None = None) -> None:
+        """Place the shared documents of a rendición (or just one) in another that uses them."""
+        conn.execute(
+            "UPDATE documents SET rendicion_id = (SELECT MIN(rendicion_id) FROM shared_documents "
+            "WHERE document_id = documents.id AND rendicion_id != ?) "
+            "WHERE rendicion_id = ? AND (? IS NULL OR id = ?) AND id IN "
+            "(SELECT document_id FROM shared_documents WHERE rendicion_id != ?)",
+            (rendicion_id, rendicion_id, doc_id, doc_id, rendicion_id),
+        )
 
     def update_document_fields(self, doc_id: int, edit: DocumentEdit) -> None:
         """Overwrite extraction fields with user values and mark them as edited."""
@@ -376,11 +501,11 @@ class Repository:
         assignments = ", ".join(f"{c} = ?" for c in columns)
         params = [self._sql_value(getattr(edit, c)) for c in columns]
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_unshared(conn, doc_id)
             row = conn.execute(
                 "SELECT edited_fields_json FROM documents WHERE id = ?", (doc_id,)
             ).fetchone()
-            if row is None:
-                raise NotFoundError(f"documento {doc_id}")
             edited = sorted(set(json.loads(row["edited_fields_json"])) | edit.sent)
             conn.execute(
                 f"UPDATE documents SET {assignments}, edited_fields_json = ? WHERE id = ?",  # noqa: S608
@@ -390,12 +515,16 @@ class Repository:
     def set_document_role(self, doc_id: int, role: DocRole) -> None:
         """Change why a document is attached."""
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_unshared(conn, doc_id)
             conn.execute("UPDATE documents SET role = ? WHERE id = ?", (role.value, doc_id))
 
     def delete_document(self, doc_id: int) -> DocumentView:
         """Delete a document row and return what was deleted."""
         doc = self.get_document(doc_id)
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_unshared(conn, doc_id)
             conn.execute(
                 "UPDATE rendiciones SET bonificacion_document_id = NULL "
                 "WHERE bonificacion_document_id = ?",
@@ -440,11 +569,12 @@ class Repository:
     def get_rendicion(self, rendicion_id: int) -> RendicionView:
         """Return one rendición with its documents or raise NotFoundError."""
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM rendiciones WHERE id = ?", (rendicion_id,)).fetchone()
-            if row is None:
-                raise NotFoundError(f"rendición {rendicion_id}")
+            row = self._require(conn, rendicion_id)
             docs = conn.execute(
-                "SELECT * FROM documents WHERE rendicion_id = ? ORDER BY id", (rendicion_id,)
+                f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id IN "  # noqa: S608
+                f"(SELECT document_id FROM {_USES} WHERE rendicion_id = ?) "
+                f"ORDER BY {_DOCUMENT_ORDER}",
+                (rendicion_id,),
             ).fetchall()
             payments = conn.execute(
                 "SELECT * FROM bank_payments WHERE rendicion_id = ?", (rendicion_id,)
@@ -463,12 +593,13 @@ class Repository:
                     "SELECT * FROM rendiciones WHERE status = ? ORDER BY id", (status.value,)
                 ).fetchall()
             docs = conn.execute(
-                "SELECT * FROM documents WHERE rendicion_id IS NOT NULL ORDER BY id"
+                f"SELECT {_DOCUMENT_COLUMNS}, uses.rendicion_id AS user_id FROM documents "  # noqa: S608
+                f"JOIN {_USES} uses ON uses.document_id = documents.id ORDER BY {_DOCUMENT_ORDER}"
             ).fetchall()
             payments = conn.execute("SELECT * FROM bank_payments").fetchall()
         by_rid: dict[int, list[DocumentView]] = {}
         for d in docs:
-            by_rid.setdefault(int(d["rendicion_id"]), []).append(self._doc(d))
+            by_rid.setdefault(int(d["user_id"]), []).append(self._doc(d))
         paid: dict[int, dict[str, BankPaymentView]] = {}
         for p in payments:
             paid.setdefault(int(p["rendicion_id"]), {})[p["account"]] = self._payment(p)
@@ -596,9 +727,14 @@ class Repository:
             self._event(conn, rendicion_id, kind, None, None, detail)
 
     def delete_rendicion(self, rendicion_id: int) -> list[DocumentView]:
-        """Delete a rendición and its documents; return the removed documents."""
+        """Delete a rendición and its documents; return the removed documents.
+
+        A shared document stays with the other rendiciones that use it.
+        """
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             self._require(conn, rendicion_id)
+            self._hand_over(conn, rendicion_id)
             docs = [
                 self._doc(r)
                 for r in conn.execute(
@@ -696,13 +832,21 @@ class Repository:
         return cur.rowcount > 0 or pending.rowcount > 0
 
     def earlier_requests(self, portal: str, rendicion: RendicionView) -> list[EarlierRequest]:
-        """Requests of the rendición or with any of its documents, its own latest first."""
+        """Requests of the rendición or with any of its documents, its own latest first.
+
+        Those of a rendición it shares an orden médica with count even if they went without it.
+        One linked only by a confirmed orden médica names the rendiciones a person still has to
+        compare in ``to_compare``, and is left out once they said that the expenses are different.
+        """
         with self.connect() as conn:
+            conn.execute("BEGIN")
             rows = conn.execute(
                 "SELECT s.rendicion_id, s.request_id, r.id IS NOT NULL AS alive "
                 "FROM submitted_documents s LEFT JOIN rendiciones r ON r.id = s.rendicion_id "
                 "WHERE s.portal = ? AND (s.rendicion_id = ? "
-                "OR s.sha256 IN (SELECT value FROM json_each(?))) "
+                "OR s.sha256 IN (SELECT value FROM json_each(?)) OR s.rendicion_id IN ("
+                "SELECT theirs.rendicion_id FROM shared_documents ours "
+                "JOIN shared_documents theirs USING (document_id) WHERE ours.rendicion_id = ?)) "
                 "GROUP BY s.rendicion_id, s.request_id "
                 "ORDER BY s.rendicion_id != ?, MAX(s.rowid) DESC",
                 (
@@ -710,18 +854,193 @@ class Repository:
                     rendicion.id,
                     json.dumps([d.sha256 for d in rendicion.documents]),
                     rendicion.id,
+                    rendicion.id,
                 ),
             ).fetchall()
+            # A N° registered after a deleted rendición had it may have no files linked.
+            column = _REQUEST_COLUMNS[portal]
+            rows += conn.execute(
+                f"SELECT DISTINCT r.id, r.{column}, 1 FROM shared_documents ours "  # noqa: S608
+                "JOIN shared_documents theirs USING (document_id) "
+                "JOIN rendiciones r ON r.id = theirs.rendicion_id "
+                f"WHERE ours.rendicion_id = ? AND r.id != ? AND r.{column} IS NOT NULL",
+                (rendicion.id, rendicion.id),
+            ).fetchall()
+            linked = [
+                self._linked_request(
+                    conn, portal, rendicion, EarlierRequest(r[0], str(r[1]), bool(r[2]))
+                )
+                for r in rows
+            ]
         own_id = getattr(rendicion, _REQUEST_COLUMNS[portal])
         found = [EarlierRequest(rendicion.id, own_id)] if own_id else []
-        found += [
-            EarlierRequest(int(r["rendicion_id"]), str(r["request_id"]), bool(r["alive"]))
-            for r in rows
-        ]
+        found += [earlier for earlier in linked if earlier is not None]
         unique: dict[str | int, EarlierRequest] = {}
         for earlier in found:
             unique.setdefault(earlier.request_id or earlier.rendicion_id, earlier)
         return list(unique.values())
+
+    def _linked_request(
+        self,
+        conn: sqlite3.Connection,
+        portal: str,
+        rendicion: RendicionView,
+        earlier: EarlierRequest,
+    ) -> EarlierRequest | None:
+        """The request with what a person has to do about it, or None if they already did.
+
+        It comes back untouched, so it blocks for good, unless a shared order is all they share.
+        """
+        if earlier.rendicion_id == rendicion.id:
+            return earlier
+        senders = self._senders(conn, portal, earlier.rendicion_id, earlier.request_id)
+        sent = {
+            rid: {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT sha256 FROM submitted_documents "
+                    "WHERE portal = ? AND rendicion_id = ? AND request_id = ?",
+                    (portal, rid, earlier.request_id),
+                )
+            }
+            for rid in senders
+        }
+        current = self._views(conn, [rendicion.id, *senders])
+        own = current.get(rendicion.id)
+        orders = {
+            d.sha256
+            for d in (own.documents if own else ())
+            if d.is_shared and order_fields_problem(d) is None
+        }
+        digests = {d.sha256 for v in (rendicion, own) if v is not None for d in v.documents}
+        held = {rid: {d.sha256 for d in view.documents} for rid, view in current.items()}
+        theirs = set().union(*sent.values(), *(held.get(s, set()) for s in senders))
+        if own is None or digests & theirs - orders:
+            return earlier
+        others = [s for s in senders if s != rendicion.id]
+        if any(
+            s not in current
+            or sent[s] - held[s]
+            or self._deleted_after(conn, portal, s, earlier.request_id)
+            for s in others
+        ):
+            return replace(earlier, files_missing=True)
+        ours = self._side(conn, portal, own)
+        stale = Side.of(rendicion, portal, self._sent(conn, portal, own.id)).state() != ours.state()
+        sides = {s: self._side(conn, portal, current[s]) for s in others}
+        pending = tuple(
+            s for s in others if stale or not self._is_distinct(conn, portal, ours, sides[s])
+        )
+        return replace(earlier, to_compare=pending) if pending else None
+
+    @staticmethod
+    def _deleted_after(
+        conn: sqlite3.Connection, portal: str, rendicion_id: int, request_id: str
+    ) -> bool:
+        """Whether a document was deleted from it since the send that got this N°.
+
+        Its digest is unknown if that happened in a version without ``submitted_documents``.
+        """
+        rows = conn.execute(
+            "SELECT id, kind, detail_json FROM events WHERE rendicion_id = :id AND kind IN "
+            "('documento_quitado', :p || '_enviada', :p || '_marcador', :p || '_marcador_borrado') "
+            "UNION ALL SELECT id, 'enviada_de_otra', detail_json FROM events "
+            "WHERE rendicion_id != :id AND kind = :p || '_enviada' ORDER BY id",
+            {"id": rendicion_id, "p": portal},
+        ).fetchall()
+        history = [(int(r["id"]), str(r["kind"]), json.loads(r["detail_json"])) for r in rows]
+        start = send_started(history, portal, request_id)
+        here = {int(r[0]) for r in conn.execute("SELECT id FROM documents")}
+        return any(
+            kind == "documento_quitado" and at > start and not here.issuperset(d["document_ids"])
+            for at, kind, d in history
+        )
+
+    def _views(
+        self, conn: sqlite3.Connection, rendicion_ids: Sequence[int]
+    ) -> dict[int, RendicionView]:
+        """The given rendiciones that exist, read in this transaction."""
+        found = {}
+        for rendicion_id in rendicion_ids:
+            row = conn.execute("SELECT * FROM rendiciones WHERE id = ?", (rendicion_id,)).fetchone()
+            if row is not None:
+                docs = conn.execute(
+                    f"SELECT {_DOCUMENT_COLUMNS} FROM documents WHERE id IN "  # noqa: S608
+                    f"(SELECT document_id FROM {_USES} WHERE rendicion_id = ?) "
+                    f"ORDER BY {_DOCUMENT_ORDER}",
+                    (rendicion_id,),
+                )
+                found[rendicion_id] = self._rendicion(row, [self._doc(d) for d in docs])
+        return found
+
+    @staticmethod
+    def _sent(conn: sqlite3.Connection, portal: str, rendicion_id: int) -> set[str]:
+        rows = conn.execute(
+            "SELECT sha256 FROM submitted_documents WHERE portal = ? AND rendicion_id = ?",
+            (portal, rendicion_id),
+        )
+        return {str(r[0]) for r in rows}
+
+    def _side(self, conn: sqlite3.Connection, portal: str, rendicion: RendicionView) -> Side:
+        return Side.of(rendicion, portal, self._sent(conn, portal, rendicion.id))
+
+    @staticmethod
+    def _is_distinct(conn: sqlite3.Connection, portal: str, one: Side, other: Side) -> bool:
+        ids = sorted((one.rendicion.id, other.rendicion.id))
+        row = conn.execute(
+            "SELECT token FROM distinct_expenses WHERE portal = ? AND low_id = ? AND high_id = ?",
+            (portal, *ids),
+        ).fetchone()
+        return row is not None and row["token"] == pair_token(portal, one, other)
+
+    def pair(self, portal: str, rendicion_id: int, other_id: int) -> Pair:
+        """Both rendiciones as they are now, to compare them."""
+        with self.connect() as conn:
+            conn.execute("BEGIN")
+            return self._pair(conn, portal, rendicion_id, other_id)
+
+    def _pair(
+        self, conn: sqlite3.Connection, portal: str, rendicion_id: int, other_id: int
+    ) -> Pair:
+        views = self._views(conn, [rendicion_id, other_id])
+        for rid in (rendicion_id, other_id):
+            if rid not in views:
+                raise NotFoundError(f"rendición {rid}")
+        one, other = (self._side(conn, portal, views[rid]) for rid in (rendicion_id, other_id))
+        if rendicion_id == other_id:
+            raise SharedDocumentError("Una rendición no se compara consigo misma")
+        return Pair(portal, (one, other), self._is_distinct(conn, portal, one, other))
+
+    def confirm_distinct(self, portal: str, rendicion_id: int, other_id: int, token: str) -> None:
+        """Record that a person compared both, exactly as ``token`` says, and they are different."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._pair(conn, portal, rendicion_id, other_id).token != token:
+                raise SharedDocumentError(
+                    "Algo cambió en una de las dos rendiciones: vuelve a compararlas"
+                )
+            low, high = sorted((rendicion_id, other_id))
+            conn.execute(
+                "INSERT OR REPLACE INTO distinct_expenses VALUES (?, ?, ?, ?, ?)",
+                (portal, low, high, token, utcnow().isoformat()),
+            )
+            for rid, against in ((low, high), (high, low)):
+                detail = {"portal": portal, "rendicion_id": against}
+                self._event(conn, rid, "gasto_distinto", None, None, detail)
+
+    @staticmethod
+    def _senders(
+        conn: sqlite3.Connection, portal: str, rendicion_id: int, request_id: str
+    ) -> list[int]:
+        """Every rendición with the same N°, which may have been registered on several by hand."""
+        if not request_id:
+            return [rendicion_id]
+        rows = conn.execute(
+            "SELECT rendicion_id FROM submitted_documents WHERE portal = ? AND request_id = ? "  # noqa: S608
+            f"UNION SELECT id FROM rendiciones WHERE {_REQUEST_COLUMNS[portal]} = ?",
+            (portal, request_id, request_id),
+        )
+        return [int(r[0]) for r in rows]
 
     def known_request_ids(self, portal: str) -> set[str]:
         """Request ids already linked to some rendición on ``portal``."""
@@ -812,8 +1131,9 @@ class Repository:
     ) -> None:
         """Link a request to the documents sent at the final click.
 
-        Without any linked yet, by it or by a deleted rendición, it takes the current ones;
-        otherwise they may never have been sent.
+        Without any linked yet it takes the current ones; otherwise they may never have been sent.
+        Those of a deleted rendición count if its documents are here. Another one with the same N°
+        does not: both were registered by hand and each has its own boletas.
         """
         sent = conn.execute(
             "DELETE FROM submitted_documents "
@@ -825,11 +1145,16 @@ class Repository:
             [(rendicion_id, portal, request_id, row["sha256"]) for row in sent],
         )
         conn.execute(
-            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "
-            "WHERE rendicion_id = ? AND NOT EXISTS "
-            "(SELECT 1 FROM submitted_documents WHERE portal = ? AND request_id = ? "
-            "AND (rendicion_id = ? OR rendicion_id NOT IN (SELECT id FROM rendiciones)))",
-            (rendicion_id, portal, request_id, rendicion_id, portal, request_id, rendicion_id),
+            "INSERT INTO submitted_documents SELECT ?, ?, ?, sha256 FROM documents "  # noqa: S608
+            f"WHERE id IN (SELECT document_id FROM {_USES} WHERE rendicion_id = ?) AND NOT EXISTS "
+            "(SELECT 1 FROM submitted_documents s WHERE portal = ? AND request_id = ? AND "
+            "(s.rendicion_id = ? OR (s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "AND s.sha256 IN (SELECT sha256 FROM documents WHERE rendicion_id = ? "
+            "AND id NOT IN (SELECT document_id FROM shared_documents)))))",
+            (
+                *(rendicion_id, portal, request_id, rendicion_id),
+                *(portal, request_id, rendicion_id, rendicion_id),
+            ),
         )
 
     @staticmethod
@@ -857,7 +1182,8 @@ class Repository:
         """Give a new N° registered by hand to the interrupted send of a deleted rendición.
 
         Not if several were interrupted, as it is the N° of only one. A marker means the client
-        has just sent a new request, which confirms nothing about it.
+        has just sent a new request, which confirms nothing about it. Neither does an orden médica
+        that was shared: the send was of another boleta.
         """
         sent = conn.execute(
             "DELETE FROM submitted_documents "
@@ -866,6 +1192,7 @@ class Repository:
             "JOIN documents d ON d.sha256 = s.sha256 "
             "WHERE d.rendicion_id = ? AND s.portal = ? AND s.request_id = '' "
             "AND s.rendicion_id NOT IN (SELECT id FROM rendiciones) "
+            "AND d.id NOT IN (SELECT document_id FROM shared_documents) "
             "HAVING COUNT(DISTINCT s.rendicion_id) = 1) "
             "AND NOT EXISTS (SELECT 1 FROM submission_markers "
             "WHERE rendicion_id = ? AND portal = ?) "
@@ -945,6 +1272,7 @@ class Repository:
             role=DocRole(row["role"]),
             extraction=extraction,
             created_at=datetime.fromisoformat(row["created_at"]),
+            used_in=tuple(json.loads(row["used_in"])) if "used_in" in row.keys() else (),  # noqa: SIM118
             edited_fields=frozenset(json.loads(row["edited_fields_json"])),
         )
 

@@ -127,12 +127,16 @@ export function readiness(rs) {
 }
 
 export async function deleteRendiciones(rs) {
-  const docs = rs.reduce((acc, r) => acc + r.documents.length, 0);
+  const ids = new Set(rs.map((r) => r.id));
+  const all = [...new Map(rs.flatMap((r) => r.documents.map((d) => [d.id, d]))).values()];
+  const kept = all.filter((d) => (d.used_in || []).some((id) => !ids.has(id))).length;
+  const docs = all.length - kept;
   const total = rs.reduce((acc, r) => acc + (r.monto || 0), 0);
   const title = rs.length === 1 ? `¿Eliminar la rendición #${rs[0].id}?` : `¿Eliminar ${rs.length} rendiciones?`;
   const ok = await confirmDialog({
     title,
-    body: `Se borran ${plural(docs, "documento", "documentos")} (${fmtMoney(total)}) de este computador. No se puede deshacer.`,
+    body: `Se borran ${plural(docs, "documento", "documentos")} (${fmtMoney(total)}) de este computador. ` +
+      (kept ? "La orden médica compartida sigue en las otras rendiciones. " : "") + "No se puede deshacer.",
     confirmLabel: "Eliminar", danger: true,
   });
   if (!ok) return false;

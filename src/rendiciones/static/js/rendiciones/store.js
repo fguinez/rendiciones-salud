@@ -24,7 +24,7 @@ export function notify() { for (const fn of listeners) fn(); }
 function setItems(items) {
   state.items = items;
   state.byId = new Map(items.map((r) => [r.id, r]));
-  state.docOwner = new Map(items.flatMap((r) => r.documents.map((d) => [d.id, r.id])));
+  state.docOwner = new Map(items.flatMap((r) => r.documents.filter((d) => d.rendicion_id === r.id).map((d) => [d.id, r.id])));
   for (const id of [...state.selected]) if (!state.byId.has(id)) state.selected.delete(id);
 }
 
@@ -34,6 +34,7 @@ let trailing = null;
 function load() {
   inflight = (async () => {
     try {
+      await loadComparisons();
       setItems(await api("GET", "/api/rendiciones"));
       state.loaded = true;
       state.loadError = null;
@@ -59,6 +60,7 @@ export function refresh() {
 /** Re-fetch one rendición (cheaper after editing a document). */
 export async function refreshOne(id) {
   try {
+    await loadComparisons();
     const fresh = await api("GET", `/api/rendiciones/${id}`);
     setItems(state.items.map((r) => (r.id === id ? fresh : r)));
   } catch (err) {
@@ -102,6 +104,8 @@ export function blockers(r) {
       out.push({ level: "warn", text: doubtful.length === 1 ? "1 documento leído con dudas" : `${doubtful.length} documentos leídos con dudas` });
     }
   }
+  out.unshift(...pendingComparisons(r).map((id) => (
+    { level: "bad", text: `Falta compararla con #${id}, que usa la misma orden médica (en Documentos)` })));
   return out;
 }
 
@@ -256,3 +260,17 @@ export function syncFromUrl() {
   sessionQuery = location.hash;
   return changed;
 }
+
+let comparisons = {}; // rendición id -> the ones that use the same orden médica
+async function loadComparisons() {
+  try { comparisons = await api("GET", "/api/comparisons"); } catch { /* the list still loads; the guard decides anyway */ }
+}
+
+export const comparisonsOf = (r) => comparisons[r.id] || [];
+
+/** Rendiciones it has to be compared with before it can be sent. */
+export const pendingComparisons = (r) => comparisonsOf(r).filter((c) => c.required && !c.confirmed).map((c) => c.rendicion_id);
+
+// A ``lista`` that waits for a person needs attention too.
+const attention = VIEWS[0].test;
+VIEWS[0].test = (r) => attention(r) || pendingComparisons(r).length > 0;

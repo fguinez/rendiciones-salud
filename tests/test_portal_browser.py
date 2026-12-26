@@ -5,6 +5,7 @@ The browser only talks to 127.0.0.1 (``allowed_hosts``); real portals are never 
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
@@ -16,9 +17,15 @@ from typing import Any
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
+from conftest import fixture_text, render_pdf
 from portal_server import PortalServer
 from rendiciones.accounts import STATE_FILE, LoginLog, LoginResult
-from rendiciones.automation.base import PortalError, PortalState, SessionExpiredError
+from rendiciones.automation.base import (
+    PortalError,
+    PortalState,
+    SessionExpiredError,
+    UncomparedExpenseError,
+)
 from rendiciones.automation.browser.autologin import AutoLogin
 from rendiciones.automation.browser.chubb import ChubbBrowserClient
 from rendiciones.automation.browser.colmena import ColmenaBrowserClient
@@ -28,7 +35,7 @@ from rendiciones.automation.browser.session import BrowserOptions, BrowserSessio
 from rendiciones.automation.fake import FakePortalClient, minimal_pdf
 from rendiciones.config import Settings
 from rendiciones.credentials import Credential, MemoryStore
-from rendiciones.domain import DocRole, RendicionView, Status, TipoPrestacion
+from rendiciones.domain import DocRole, DocType, RendicionView, Status, TipoPrestacion
 from rendiciones.pipeline import Outcome, Pipeline, Portal, record_result, record_submission
 from rendiciones.services import RendicionService
 
@@ -774,6 +781,70 @@ def test_colmena_boleta_split_from_a_sent_rendicion(
     assert ("N° 777" in (view.error_message or "")) is not sent
 
 
+def _compare(service: RendicionService, rendicion_id: int, other_id: int) -> None:
+    """Confirm, as the UI does, that both are different expenses."""
+    pair, _ = service.pair(rendicion_id, other_id)
+    service.confirm_distinct(rendicion_id, other_id, pair.token)
+
+
+def _rendicion_with_the_order_of(service: RendicionService, sent: int) -> RendicionView:
+    """A ``lista`` rendición with another boleta and the orden médica of ``sent``."""
+    result = service.ingest(io.BytesIO(render_pdf(NEW_BOLETA)), "otra.pdf", None, "b2")
+    assert result.document_id is not None
+    other = service.move_document(result.document_id, None)
+    order = next(
+        d
+        for d in service.repo.get_rendicion(sent).documents
+        if d.extraction.doc_type == DocType.ORDEN_MEDICA
+    )
+    service.share_order(order.id, [other.id], order.sha256)
+    service.edit(
+        other.id,
+        tipo_prestacion=TipoPrestacion.CONSULTA_MEDICA,
+        fecha_atencion=date(2026, 10, 10),
+        monto=40000,
+    )
+    return service.set_status(other.id, Status.LISTA)
+
+
+SENT_BOLETA = fixture_text("boleta_laboratorio")
+NEW_BOLETA = (
+    SENT_BOLETA.replace("000981", "000982")
+    .replace("03/10/2026", "10/10/2026")
+    .replace("8.500", "24.500")
+    .replace("24.000", "40.000")
+)
+SHARED_ORDER_CASES = pytest.mark.parametrize("compared", [False, True])
+
+
+@pytest.mark.usefixtures("order_ocr")
+@SHARED_ORDER_CASES
+def test_colmena_boleta_with_the_order_of_a_live_request(
+    service: RendicionService,
+    lab_rendicion: int,
+    portals: PortalServer,
+    make_colmena: Callable[..., ColmenaBrowserClient],
+    compared: bool,
+) -> None:
+    """Another boleta with the shared order waits in ``lista`` until a person compares both."""
+    portals.state.colmena_requests = [
+        {"solIdn": 777, "solFecha": "10/10/2026", "solMonto": 24000, "glsEstado": "En revisión"}
+    ]
+    record_submission(service, lab_rendicion, Portal.COLMENA, "777")
+    other = _rendicion_with_the_order_of(service, lab_rendicion)
+    if compared:
+        _compare(service, other.id, lab_rendicion)
+
+    report = Pipeline(service, make_colmena(), FakePortalClient("chubb")).run_once()
+
+    assert (report.colmena_submitted == [other.id]) is compared
+    assert (report.uncompared == [other.id]) is not compared
+    assert len(portals.state.posted("reembolso-web/solicitud")) == int(compared)
+    status = Status.COLMENA_ENVIADA if compared else Status.LISTA
+    assert service.repo.get_rendicion(other.id).status == status
+    assert list(service.settings.data_dir.rglob("*error*.png")) == []
+
+
 def test_colmena_earlier_own_request_still_blocks_after_a_forced_resend(
     service: RendicionService,
     lab_rendicion: int,
@@ -1040,6 +1111,42 @@ def test_chubb_boleta_split_from_a_sent_rendicion(
             make_chubb().submit(rendicion)
 
     assert len(portals.state.posted("/api/refund")) == int(sent)
+
+
+@pytest.mark.usefixtures("order_ocr")
+@SHARED_ORDER_CASES
+def test_chubb_boleta_with_the_order_of_a_live_request(
+    service: RendicionService,
+    approved_rendicion: int,
+    portals: PortalServer,
+    make_chubb: Callable[..., ChubbBrowserClient],
+    tmp_path: Path,
+    compared: bool,
+) -> None:
+    """Chubb gets the other boleta with the shared order only after its own comparison."""
+    portals.state.history = [
+        {"fecha": "01/11/2026", "id": "4455", "estado": "En Proceso", "monto": "$ 0"}
+    ]
+    record_submission(service, approved_rendicion, Portal.CHUBB, "4455")
+    other = _rendicion_with_the_order_of(service, approved_rendicion)
+    _compare(service, other.id, approved_rendicion)
+    record_submission(service, other.id, Portal.COLMENA, "987655")
+    record_result(service, other.id, Portal.COLMENA, Outcome.APPROVED, 16800)
+    bono = tmp_path / "otro-bono.pdf"
+    bono.write_bytes(minimal_pdf("987655"))
+    service.attach_file(other.id, bono, "otro-bono.pdf", DocRole.BONIFICACION_COLMENA)
+    rendicion = service.repo.get_rendicion(other.id)
+
+    if compared:
+        _compare(service, other.id, approved_rendicion)
+        make_chubb().submit(rendicion)
+    else:
+        with pytest.raises(UncomparedExpenseError, match="orden médica"):
+            make_chubb().submit(rendicion)
+
+    posted = portals.state.posted("/api/refund")
+    assert len(posted) == int(compared)
+    assert all(p.count(b'name="soportes"') == 3 for p in posted)
 
 
 def test_chubb_dry_run_does_not_send(

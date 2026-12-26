@@ -39,10 +39,26 @@ def render_pdf(text: str) -> bytes:
     return buf.getvalue()
 
 
+@pytest.fixture(autouse=True)
+def default_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test away from the owner's real ``data/`` and ``browser-profile/``."""
+    monkeypatch.setenv("RENDICIONES_DATA_DIR", str(tmp_path / "default-data"))
+    monkeypatch.setenv("RENDICIONES_BROWSER_PROFILE", str(tmp_path / "default-profile"))
+
+
 @pytest.fixture
 def pdf_of() -> PdfFactory:
     """Build the PDF bytes of a text fixture by name."""
     return lambda name: render_pdf(fixture_text(name))
+
+
+@pytest.fixture
+def order_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tesseract that reads the orden médica in any image; embedded text is still real."""
+    text = fixture_text("orden_medica")
+    monkeypatch.setattr("rendiciones.recognition.text.tesseract_path", lambda: "/x/tesseract")
+    monkeypatch.setattr("rendiciones.recognition.text.ocr_image", lambda _: text)
+    monkeypatch.setattr("rendiciones.recognition.order_check._unread_share", lambda _: 0.0)
 
 
 @pytest.fixture

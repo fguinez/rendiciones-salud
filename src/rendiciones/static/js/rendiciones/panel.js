@@ -1,5 +1,7 @@
 // Side panel for one rendición: blockers, status actions, fields, documents and history.
 
+import { comparisonsBox } from "./compare.js";
+import { isShared, shareMenuItems, usesLine } from "./share.js";
 import {
   $, api, docLabel, el, ENUMS, fmtDate, fmtDateTime, fmtMoney, fmtRut, icon, keepFocus, LABELS, pct, plural,
   statusLabel, tipoLabel,
@@ -216,28 +218,35 @@ function fieldTag(d, name) {
 }
 
 function preview(d) {
-  const url = `/api/documents/${d.id}/file`;
+  const heic = d.mime === "image/heic"; // most browsers cannot show it
+  const file = `/api/documents/${d.id}/file`;
+  const url = heic ? `/api/documents/${d.id}/preview` : file;
   const open = el("a", { class: "button ghost small", href: url, target: "_blank", rel: "noopener" }, icon("external"), "Abrir");
   let body;
-  if (/^image\/(png|jpe?g|webp|gif)$/.test(d.mime)) {
-    body = el("img", { src: url, alt: `Vista previa de ${d.original_name}`, loading: "lazy" });
+  const none = () => el("div", { class: "preview-empty" }, icon("file"), el("span", {}, "Vista previa no disponible aquí"));
+  if (heic || /^image\/(png|jpe?g|webp|gif)$/.test(d.mime)) {
+    body = el("img", { src: url, alt: `Vista previa de ${d.original_name}`, loading: "lazy", onerror: (e) => {
+      open.href = file;
+      e.currentTarget.replaceWith(none());
+    } });
   } else if (d.mime === "application/pdf") {
     body = el("iframe", { src: `${url}#toolbar=0&navpanes=0&view=FitH`, title: `Vista previa de ${d.original_name}`, loading: "lazy" });
   } else {
-    body = el("div", { class: "preview-empty" }, icon("file"), el("span", {}, "Vista previa no disponible aquí"),
-      el("a", { href: url, target: "_blank", rel: "noopener" }, "Abrir el documento en otra pestaña"));
+    body = none();
   }
   return el("div", { class: "doc-preview" }, body, el("div", { class: "preview-bar" }, open));
 }
 
 function docForm(r, d) {
   const key = `d:${d.id}`;
-  const editable = isEditable(r) && d.role === "soporte";
+  const shared = isShared(d);
+  const editable = isEditable(r) && d.role === "soporte" && !shared;
   const errors = panel.errors.get(key) || {};
   if (!editable) {
-    return el("dl", { class: "facts" }, DOC_FIELDS.flatMap(([name, label]) => [
+    const facts = el("dl", { class: "facts" }, DOC_FIELDS.flatMap(([name, label]) => [
       el("dt", {}, label), el("dd", {}, name === "doc_type" ? docLabel(d.doc_type) : name === "monto" ? fmtMoney(d.monto)
         : name === "fecha" ? fmtDate(d.fecha) : RUT_FIELDS.has(name) ? fmtRut(d[name]) || "—" : d[name] || "—")]));
+    return shared ? [facts, el("p", { class: "muted small-print" }, "Para corregirla, moverla o eliminarla, déjala antes en una sola rendición.")] : facts;
   }
   const original = Object.fromEntries(DOC_FIELDS.map(([name]) => [name, valueOf(RUT_FIELDS.has(name) ? fmtRut(d[name]) : d[name])]));
   const input = (name) => {
@@ -318,7 +327,8 @@ function moveTargets(r, d) {
 
 function docItem(r, d) {
   const open = panel.expanded.has(d.id);
-  const movable = isEditable(r) && d.role === "soporte";
+  const shared = isShared(d);
+  const movable = isEditable(r) && d.role === "soporte" && !shared;
   const edited = (d.edited_fields || []).length > 0;
   const doubtful = (d.confidence ?? 1) < LOW_DOC && !edited && d.role === "soporte";
   const bodyId = `doc-body-${d.id}`;
@@ -344,12 +354,15 @@ function docItem(r, d) {
       "data-focus-key": `more-${d.id}`,
       onclick: (e) => openMenu(e.currentTarget, [
         { label: "Abrir en otra pestaña", icon: "external", run: () => window.open(`/api/documents/${d.id}/file`, "_blank", "noopener") },
-        { label: "Eliminar documento", icon: "trash", danger: true, disabled: !movable, reason: "Solo en borradores o listas",
+        ...shareMenuItems(r, d, () => preview(d)),
+        { label: "Eliminar documento", icon: "trash", danger: true, disabled: !movable,
+          reason: shared ? "Se usa en otras rendiciones: quítala de ellas primero" : "Solo en borradores o listas",
           run: () => deleteDocument(d) },
       ], { label: "Acciones del documento" }),
     }, icon("more")));
   const li = el("li", { class: `doc-item${open ? " open" : ""}${doubtful ? " doubtful" : ""}`, draggable: movable ? "true" : null },
     el("div", { class: "doc-row" }, movable ? el("span", { class: "grip", "aria-hidden": "true", title: "Arrastra a otra rendición de la lista" }, icon("grip")) : null, toggle, tools),
+    usesLine(r, d),
     open ? el("div", { class: "doc-body", id: bodyId }, preview(d), docForm(r, d)) : null);
   if (movable) {
     li.addEventListener("dragstart", (e) => {
@@ -369,6 +382,7 @@ function docsSection(r) {
     el("div", { class: "section-head" },
       el("h3", { id: "docs-title" }, `Documentos (${support.length})`),
       isEditable(r) && support.length ? el("span", { class: "muted small-print hide-narrow" }, "Arrastra uno a otra fila para moverlo") : null),
+    comparisonsBox(r, preview),
     support.length ? el("ul", { class: "doc-list" }, support.map((d) => docItem(r, d)))
       : el("p", { class: "muted" }, "Esta rendición no tiene documentos de respaldo."),
     receipts.length ? [el("h4", { class: "subhead" }, "Comprobantes de los portales"), el("ul", { class: "doc-list" }, receipts.map((d) => docItem(r, d)))] : null);
