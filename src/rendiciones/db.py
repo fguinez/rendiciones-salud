@@ -771,7 +771,8 @@ class Repository:
         rows = conn.execute(
             "SELECT rendicion_id, kind, detail_json FROM events "
             "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados', "
-            "'documento_movido', 'documento_quitado', 'documento_adjuntado') "
+            "'documento_movido', 'documento_quitado', 'documento_adjuntado', "
+            "'documentos_agregados', 'documento_editado') "
             "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
             (rendicion_id, rendicion_id),
         ).fetchall()
@@ -786,7 +787,11 @@ class Repository:
                     document_ids=frozenset(detail["document_ids"]),
                 )
             elif row["kind"] == "valores_desbloqueados":
-                reviews[rid] = replace(review, typed=False)
+                ids = review.document_ids or frozenset()
+                reviews[rid] = replace(review, typed=False, document_ids=ids)
+            elif row["kind"] == "documento_editado":
+                if review.typed and detail.get("sum_changed"):
+                    reviews[rid] = replace(review, document_ids=frozenset())
             elif row["kind"] != "editada":
                 if review.document_ids is None:
                     reviews[rid] = replace(review, document_ids=frozenset())
