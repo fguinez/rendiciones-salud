@@ -188,6 +188,7 @@ class DocumentView:
     extraction: Extraction
     created_at: datetime
     edited_fields: frozenset[str] = frozenset()
+    batch_id: str | None = None
 
 
 @dataclass(frozen=True)
