@@ -771,7 +771,8 @@ class Repository:
         rows = conn.execute(
             "SELECT rendicion_id, kind, detail_json FROM events "
             "WHERE kind IN ('editada', 'monto_confirmado', 'valores_desbloqueados', "
-            "'documento_movido', 'documento_quitado', 'documento_adjuntado') "
+            "'documento_movido', 'documento_quitado', 'documento_adjuntado', "
+            "'documentos_agregados', 'documento_editado') "
             "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
             (rendicion_id, rendicion_id),
         ).fetchall()
@@ -779,6 +780,7 @@ class Repository:
         for row in rows:
             rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
             review = reviews.get(rid, AmountReview())
+            unconfirmed = replace(review, confirmed_monto=None, document_ids=frozenset())
             if row["kind"] == "monto_confirmado":
                 reviews[rid] = replace(
                     review,
@@ -786,10 +788,14 @@ class Repository:
                     document_ids=frozenset(detail["document_ids"]),
                 )
             elif row["kind"] == "valores_desbloqueados":
-                reviews[rid] = replace(review, typed=False)
+                recorded = review if review.document_ids is not None else unconfirmed
+                reviews[rid] = replace(recorded, typed=False)
+            elif row["kind"] == "documento_editado":
+                if review.typed and detail.get("sum_changed"):
+                    reviews[rid] = unconfirmed
             elif row["kind"] != "editada":
                 if review.document_ids is None:
-                    reviews[rid] = replace(review, document_ids=frozenset())
+                    reviews[rid] = unconfirmed
             elif "monto" in detail["fields"]:
                 ids = detail.get("document_ids")
                 reviews[rid] = AmountReview(
