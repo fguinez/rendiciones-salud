@@ -185,9 +185,9 @@ Ante la duda rechaza: una orden válida puede no pasar si la foto está torcida,
 mesa, o si tiene una firma, un timbre o un logo grandes. Prueba con el PDF original o con un escaneo
 nítido y recortado.
 
-Compartir la orden no autoriza ningún envío. Si otra rendición ya se envió con esa orden, esta
-queda pendiente, sin cambiar de estado, hasta que las compares: en su panel, **Comparar con #N**
-muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). La casilla para
+Compartir la orden no autoriza ningún envío. Si otra de las rendiciones que la usan ya se envió,
+aunque haya sido antes de agregarle la orden, esta queda pendiente, sin cambiar de estado, hasta que
+las compares: en su panel, **Comparar con #N** muestra los documentos de las dos lado a lado (archivo, folio, fecha y monto). La casilla para
 confirmar se activa cuando cada archivo se mostró o lo abriste. Míralos completos y confirma solo si
 son gastos distintos. También puedes compararlas antes de enviar la primera.
 

@@ -252,6 +252,35 @@ def test_no_comparison_frees_what_is_not_only_a_shared_order(
     assert not isinstance(refusal.value, UncomparedExpenseError)
 
 
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("numbered", [True, False])
+@pytest.mark.parametrize("shared", ["after", "in-flight"])
+def test_request_sent_without_the_order_is_compared(
+    service: RendicionService,
+    order: DocumentView,
+    upload: Upload,
+    portal: str,
+    numbered: bool,
+    shared: str,
+) -> None:
+    """The order may join the sent rendición later, or while its form is being filled."""
+    sender = home(upload(COPY))
+    digests = [d.sha256 for d in service.repo.get_rendicion(sender).documents]
+    if shared == "in-flight":
+        share(service, order, sender)
+    service.repo.set_marker(sender, portal, "final_click", sha256s=digests)
+    if numbered:
+        service.repo.set_marker(sender, portal, "done", "COLMENA-00009")
+    if shared == "after":
+        share(service, order, sender)
+
+    with pytest.raises(UncomparedExpenseError):
+        check(service, portal, home(order))
+    confirm(service, portal, sender, home(order))
+
+    check(service, portal, home(order))
+
+
 def test_rejected_request_needs_no_comparison(
     service: RendicionService, order: DocumentView, other: int
 ) -> None:
