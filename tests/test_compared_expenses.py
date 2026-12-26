@@ -252,6 +252,35 @@ def test_no_comparison_frees_what_is_not_only_a_shared_order(
     assert not isinstance(refusal.value, UncomparedExpenseError)
 
 
+@pytest.mark.parametrize("portal", PORTALS)
+@pytest.mark.parametrize("numbered", [True, False])
+@pytest.mark.parametrize("shared", ["after", "in-flight"])
+def test_request_sent_without_the_order_is_compared(
+    service: RendicionService,
+    order: DocumentView,
+    upload: Upload,
+    portal: str,
+    numbered: bool,
+    shared: str,
+) -> None:
+    """The order may join the sent rendición later, or while its form is being filled."""
+    sender = home(upload(COPY))
+    digests = [d.sha256 for d in service.repo.get_rendicion(sender).documents]
+    if shared == "in-flight":
+        share(service, order, sender)
+    service.repo.set_marker(sender, portal, "final_click", sha256s=digests)
+    if numbered:
+        service.repo.set_marker(sender, portal, "done", "COLMENA-00009")
+    if shared == "after":
+        share(service, order, sender)
+
+    with pytest.raises(UncomparedExpenseError):
+        check(service, portal, home(order))
+    confirm(service, portal, sender, home(order))
+
+    check(service, portal, home(order))
+
+
 def test_rejected_request_needs_no_comparison(
     service: RendicionService, order: DocumentView, other: int
 ) -> None:
@@ -491,6 +520,24 @@ def _register(
         service.repo.set_marker(rendicion_id, "colmena", "final_click", sha256s=digests)
         service.repo.set_marker(rendicion_id, "colmena", "done", request_id)
     record_submission(service, rendicion_id, Portal.COLMENA, request_id)
+
+
+def test_number_recovered_on_a_new_rendicion_counts(
+    service: RendicionService, order: DocumentView, upload: Upload
+) -> None:
+    """Its files stay linked to the deleted sender, so they cannot be compared either."""
+    sender = home(upload(COPY))
+    _register(service, sender, "COLMENA-00001", clicks=True)
+    service.set_status(sender, Status.ERROR, error_message="x")
+    service.set_status(sender, Status.BORRADOR)
+    service.delete_rendicion(sender)
+    again = home(upload(COPY))
+    share(service, order, again)
+
+    _register(service, again, "COLMENA-00001", clicks=False)
+
+    with pytest.raises(PortalError, match="ya no están aquí"):
+        check(service, "colmena", home(order))
 
 
 def _resent(service: RendicionService, sender: int, upload: Upload, *, clicks: bool) -> int:

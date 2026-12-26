@@ -32,8 +32,8 @@ outlives the rendición); a browser client refuses files whose request is not re
 confirmed file and re-reads it (`recognition/order_check.py`: OCR of every page with nothing left unread, no
 payment, no folio).
 
-A request linked only by such an order still blocks, until a person compares both rendiciones and says
-that the expenses are different. `distinct_expenses` keeps that per portal and pair, with `sharing.pair_token`, a
+A request of a rendición that shares such an order, sent with it or not, still blocks, until a person
+compares both rendiciones and says that the expenses are different. `distinct_expenses` keeps that per portal and pair, with `sharing.pair_token`, a
 digest of the files and values of both sides that `Repository.earlier_requests` recomputes: any change voids it.
 The guard raises `UncomparedExpenseError` and the pipeline leaves the status alone (`uncompared`). OCR, folio,
 fecha and monto only give warnings (`sharing.pair_warnings`). Never let them permit a send.
