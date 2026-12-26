@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from rendiciones.batches import BatchActivity
-from rendiciones.checklist import Item, checklist
+from rendiciones.checklist import Item, Level, Target, checklist
 from rendiciones.config import Settings, prepare_data_dir
 from rendiciones.db import DuplicateDocumentError, Repository
 from rendiciones.domain import (
@@ -374,7 +374,7 @@ class RendicionService:
             return []
         tmp_dir, today = self.settings.tmp_dir, date.today()
         lock = AutomationLock.for_data_dir(self.settings.data_dir)
-        return checklist(
+        items = checklist(
             self.repo,
             rendicion,
             tmp_dir,
@@ -383,6 +383,15 @@ class RendicionService:
             files=files,
             sending=lambda: lock.holder() is not None,
         )
+        if amount_needs_confirmation(rendicion):
+            doubt = (
+                "El monto escrito no coincide con las boletas"
+                if amount_differs(rendicion)
+                else "El monto puede sumar más de una boleta"
+            )
+            text = f"{doubt}: confírmalo o corrígelo."
+            items.insert(0, Item(Level.FALTA, None, text, Target("field", field="monto")))
+        return items
 
     def comparisons(self, rendicion: RendicionView) -> list[Comparison]:
         """Rendiciones to compare with this one before sending it, as they share an order."""

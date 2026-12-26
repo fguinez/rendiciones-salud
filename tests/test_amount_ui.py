@@ -217,7 +217,8 @@ def test_panel_button_confirms_without_marking(page: Page) -> None:
     """Confirming clears the warning in both boxes, keeps the borrador and moves the focus on."""
     _open_panel(page)
     checklist = page.get_by_role("group", name="Qué falta antes de enviar")
-    expect(checklist.get_by_role("list", name="Falta resolver")).to_contain_text(WARNING)
+    stops = checklist.get_by_role("list", name="Falta resolver")
+    expect(stops.get_by_role("button", name=WARNING)).to_have_count(1)
 
     page.get_by_role("button", name="Confirmar $ 56.000").press("Enter")
 

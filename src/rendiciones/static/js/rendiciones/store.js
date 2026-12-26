@@ -101,7 +101,7 @@ export function blockers(r) {
   }
   if (r.status === "colmena_rechazada") out.push({ level: "bad", text: "Colmena la rechazó: corrígela y vuelve a enviarla" });
   if (r.status === "chubb_rechazada") out.push({ level: "bad", text: "Chubb la rechazó" });
-  if (r.monto_por_confirmar) out.push({ level: "amount", text: amountWarning(r) });
+  if (r.monto_por_confirmar) out.push({ level: "amount", text: amountWarning(r), checked: true, target: { kind: "field", field: "monto" } });
   if (r.status === "borrador") {
     for (const f of missingFields(r)) out.push({ level: "warn", text: `Falta ${f}`, checked: true });
     if (lowGrouping(r) && !r.monto_por_confirmar) {

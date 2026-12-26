@@ -126,6 +126,17 @@ def test_confirming_the_amount_allows_lista(service: RendicionService, doubtful:
     assert [e.detail["monto"] for e in events] == [56000]
 
 
+def test_checklist_names_the_unconfirmed_amount(service: RendicionService, doubtful: int) -> None:
+    """The checklist lists the doubtful monto as stopping the send until it is confirmed."""
+    before = [i for i in service.checklist(doubtful) if "más de una boleta" in i.text]
+    service.confirm_amount(doubtful, 56000)
+
+    after = [i for i in service.checklist(doubtful) if "más de una boleta" in i.text]
+
+    assert [(i.level, i.portal, i.target.field) for i in before] == [("falta", None, "monto")]
+    assert after == []
+
+
 def test_confirming_a_stale_amount_is_refused(service: RendicionService, doubtful: int) -> None:
     """A confirmation of a monto that is no longer the current one does not count."""
     with pytest.raises(AmountNotConfirmedError, match="cambió"):
