@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from rendiciones.automation.base import PortalState, StatusResult
+from rendiciones import cli
+from rendiciones.automation.base import (
+    PortalError,
+    PortalState,
+    SessionExpiredError,
+    StatusResult,
+)
 from rendiciones.automation.fake import FakeChubbClient, FakeColmenaClient, FakePortalClient
 from rendiciones.automation.loader import PortalConfigError, load_clients
 from rendiciones.domain import DocRole, InvalidTransitionError, Status
@@ -207,6 +213,263 @@ def test_client_exception_moves_to_error(
     assert view.status == Status.ERROR
     assert view.status_before_error == Status.COLMENA_APROBADA
     assert "secret" not in (view.error_message or "")
+
+
+class FlakyChecks:
+    """``decide`` callable that raises ``problem`` while set and then returns ``state``."""
+
+    def __init__(self, problem: Exception | None) -> None:
+        self.problem = problem
+        self.state = PortalState.APPROVED
+        self.checked: list[str] = []
+
+    def __call__(self, request_id: str) -> StatusResult:
+        self.checked.append(request_id)
+        if self.problem is not None:
+            raise self.problem
+        return status(self.state, 1000)
+
+
+@pytest.fixture(params=[Portal.COLMENA, Portal.CHUBB])
+def portal(request: pytest.FixtureRequest) -> Portal:
+    """Portal whose status checks fail."""
+    return request.param
+
+
+def flaky_pipeline(service: RendicionService, portal: Portal, checks: FlakyChecks) -> Pipeline:
+    """Pipeline where only ``portal`` runs its status checks through ``checks``."""
+    colmena = FakeColmenaClient(decide=checks if portal == Portal.COLMENA else None)
+    chubb = FakePortalClient("chubb", decide=checks if portal == Portal.CHUBB else None)
+    return Pipeline(service, colmena, chubb)
+
+
+def test_poll_failure_keeps_rendicion_sent_and_reports_it(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A failed status check leaves the request sent, with a safe reason and a report entry."""
+    pipeline = flaky_pipeline(service, portal, FlakyChecks(TimeoutError("secret detail")))
+
+    report = pipeline.run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_enviada")
+    assert "TimeoutError" in (view.error_message or "")
+    assert "secret" not in (view.error_message or "")
+    assert report.poll_errors == [lista_rendicion]
+    assert report.errors == []
+    assert report.pending == []
+
+
+def test_next_pass_polls_again_and_can_approve(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """Once the portal answers, the same request is approved without a new submission."""
+    checks = FlakyChecks(TimeoutError())
+    pipeline = flaky_pipeline(service, portal, checks)
+    pipeline.run_once()
+    checks.problem = None
+
+    report = pipeline.run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status.CHUBB_APROBADA
+    assert view.error_message is None
+    assert report.poll_errors == []
+    assert report.colmena_submitted == []
+    assert checks.checked == [f"{portal.value.upper()}-00001"] * 2
+    assert "consulta_recuperada" in [e.kind for e in service.repo.events(lista_rendicion)]
+
+
+def test_check_that_works_again_clears_the_reason_while_in_review(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A request still in review drops the old failure as soon as a check works."""
+    checks = FlakyChecks(TimeoutError())
+    pipeline = flaky_pipeline(service, portal, checks)
+    pipeline.run_once()
+    checks.problem, checks.state = None, PortalState.PENDING
+
+    report = pipeline.run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_enviada")
+    assert view.error_message is None
+    assert report.pending == [lista_rendicion]
+
+
+def test_comprobante_failure_after_approval_goes_to_error(
+    service: RendicionService, lista_rendicion: int, chubb: FakePortalClient
+) -> None:
+    """Once Colmena approved, a failed comprobante download is an error, not a failed check."""
+
+    class NoComprobante(FakeColmenaClient):
+        def download_bonificaciones(self, request_id: str, dest: Path) -> list[Path]:
+            raise TimeoutError
+
+    pipeline = Pipeline(service, NoComprobante(), chubb)
+    report = PipelineReport()
+    pipeline.submit_ready(report)
+
+    pipeline.poll_colmena(report)
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status.ERROR
+    assert view.status_before_error == Status.COLMENA_APROBADA
+    assert report.errors == [lista_rendicion]
+    assert report.poll_errors == []
+
+
+def test_one_poll_failure_does_not_stop_the_others(
+    service: RendicionService, lista_rendicion: int, chubb: FakePortalClient
+) -> None:
+    """Every sent rendición is polled even when an earlier check fails."""
+    second = service.repo.create_rendicion(confidence=1.0, reason="test")
+    service.repo.transition(second, Status.LISTA)
+
+    def decide(request_id: str) -> StatusResult:
+        if request_id == "COLMENA-00001":
+            raise TimeoutError
+        return status(PortalState.PENDING)
+
+    report = Pipeline(service, FakeColmenaClient(decide=decide), chubb).run_once()
+
+    assert len(report.poll_errors) == len(report.pending) == 1
+    assert {*report.poll_errors, *report.pending} == {lista_rendicion, second}
+
+
+def test_permanent_poll_failure_stays_visible(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """Every pass reports it and the reason stays, but the history logs it only once."""
+    pipeline = flaky_pipeline(service, portal, FlakyChecks(PortalError("Portal no disponible")))
+
+    reports = [pipeline.run_once() for _ in range(3)]
+
+    assert [r.poll_errors for r in reports] == [[lista_rendicion]] * 3
+    assert service.repo.get_rendicion(lista_rendicion).error_message == "Portal no disponible"
+    kinds = [e.kind for e in service.repo.events(lista_rendicion)]
+    assert kinds.count("consulta_fallida") == 1
+
+
+def test_session_expired_while_polling_keeps_sent_with_login_hint(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """An expired session stops the portal's polls, keeps them sent and says how to log in."""
+    second = service.repo.create_rendicion(confidence=1.0, reason="test")
+    service.repo.transition(second, Status.LISTA)
+    checks = FlakyChecks(SessionExpiredError(portal.value))
+
+    report = flaky_pipeline(service, portal, checks).run_once()
+
+    assert report.sessions_expired == [portal.value]
+    assert len(checks.checked) == 1
+    assert {*report.poll_errors, *report.skipped} == {lista_rendicion, second}
+    assert report.errors == []
+    views = [service.repo.get_rendicion(rid) for rid in (lista_rendicion, second)]
+    assert {v.status for v in views} == {Status(f"{portal.value}_enviada")}
+    failed = service.repo.get_rendicion(report.poll_errors[0])
+    assert "inicia sesión desde Cuentas" in (failed.error_message or "")
+
+
+def test_reported_result_clears_poll_failure(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A result reported from outside removes the message of an earlier failed check."""
+    flaky_pipeline(service, portal, FlakyChecks(TimeoutError())).run_once()
+
+    view = record_result(service, lista_rendicion, portal, Outcome.APPROVED, 1000)
+
+    assert view.error_message is None
+
+
+def test_result_reported_during_a_failing_check_wins(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that fails after the result arrived leaves no message and no poll error."""
+
+    class ReportedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            record_result(service, lista_rendicion, portal, Outcome.REJECTED)
+            return super().__call__(request_id)
+
+    report = flaky_pipeline(service, portal, ReportedMeanwhile(TimeoutError())).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_rechazada")
+    assert view.error_message is None
+    assert report.poll_errors == []
+
+
+def test_result_reported_during_a_working_check_wins(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that answers after the result arrived does not move the rendición to error."""
+
+    class ReportedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            record_result(service, lista_rendicion, portal, Outcome.REJECTED)
+            return super().__call__(request_id)
+
+    report = flaky_pipeline(service, portal, ReportedMeanwhile(None)).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status(f"{portal.value}_rechazada")
+    assert report.errors == []
+
+
+def test_error_reported_during_a_working_check_keeps_its_reason(
+    service: RendicionService, lista_rendicion: int, portal: Portal
+) -> None:
+    """A check that works again does not erase an error reported while it was running."""
+    flaky_pipeline(service, portal, FlakyChecks(TimeoutError())).run_once()
+
+    class FailedMeanwhile(FlakyChecks):
+        def __call__(self, request_id: str) -> StatusResult:
+            service.set_status(lista_rendicion, Status.ERROR, "motivo externo")
+            return super().__call__(request_id)
+
+    flaky_pipeline(service, portal, FailedMeanwhile(None)).run_once()
+
+    view = service.repo.get_rendicion(lista_rendicion)
+    assert view.status == Status.ERROR
+    assert view.error_message == "motivo externo"
+    assert "consulta_recuperada" not in [e.kind for e in service.repo.events(lista_rendicion)]
+
+
+def test_new_submission_starts_without_old_poll_failure(
+    service: RendicionService, lista_rendicion: int
+) -> None:
+    """A request sent after manual status changes does not inherit the previous failure."""
+    flaky_pipeline(service, Portal.COLMENA, FlakyChecks(TimeoutError())).run_once()
+    for target in (Status.COLMENA_RECHAZADA, Status.BORRADOR, Status.LISTA):
+        service.set_status(lista_rendicion, target)
+
+    view = record_submission(service, lista_rendicion, Portal.COLMENA, "COLMENA-00002")
+
+    assert view.error_message is None
+
+
+def test_cli_names_failed_polls(
+    service: RendicionService,
+    lista_rendicion: int,
+    chubb: FakePortalClient,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``run-pipeline`` prints the ids it could not check and warns against resending."""
+    colmena = FakeColmenaClient(decide=FlakyChecks(TimeoutError()))
+    monkeypatch.setenv("RENDICIONES_DATA_DIR", str(service.settings.data_dir))
+    monkeypatch.setattr(
+        "rendiciones.automation.loader.load_clients", lambda *_, **__: (colmena, chubb)
+    )
+
+    code = cli.main(["run-pipeline", "--clients", "fake"])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert f'"poll_errors": [{lista_rendicion}]' in captured.out
+    assert f"No se pudo consultar el estado de: #{lista_rendicion}." in captured.err
+    assert "no las envíes otra vez" in captured.err
 
 
 def test_record_chubb_submission_requires_bonificacion(
