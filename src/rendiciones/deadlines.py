@@ -138,11 +138,11 @@ def date_doubt(rendicion: RendicionView) -> str | None:
 
 
 def _date_confirmed(rendicion: RendicionView) -> bool:
-    """Whether the user confirmed this very fecha with these very documents."""
+    """Whether the user confirmed this very fecha while the documents said the same."""
     review = rendicion.date_review
-    return review is not None and (review.fecha, review.document_ids) == (
+    return review is not None and (review.fecha, review.documents) == (
         rendicion.fecha_atencion,
-        frozenset(d.id for d in rendicion.support_documents),
+        rendicion.date_sources,
     )
 
 

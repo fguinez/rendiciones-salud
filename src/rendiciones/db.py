@@ -829,22 +829,19 @@ class Repository:
     def _date_reviews(
         conn: sqlite3.Connection, rendicion_id: int | None = None
     ) -> dict[int, DateReview]:
-        """Last fecha de atención confirmed; correcting a document's fecha voids it."""
+        """Last fecha de atención confirmed, with what the documents said then."""
         rows = conn.execute(
-            "SELECT rendicion_id, kind, detail_json FROM events "
-            "WHERE kind IN ('fecha_confirmada', 'documento_editado') "
+            "SELECT rendicion_id, detail_json FROM events WHERE kind = 'fecha_confirmada' "
             "AND (? IS NULL OR rendicion_id = ?) ORDER BY id",
             (rendicion_id, rendicion_id),
         ).fetchall()
         reviews: dict[int, DateReview] = {}
         for row in rows:
             rid, detail = int(row["rendicion_id"]), json.loads(row["detail_json"])
-            if row["kind"] == "fecha_confirmada":
-                reviews[rid] = DateReview(
-                    date.fromisoformat(detail["fecha"]), frozenset(detail["document_ids"])
-                )
-            elif "fecha" in detail["fields"]:
-                reviews.pop(rid, None)
+            reviews[rid] = DateReview(
+                date.fromisoformat(detail["fecha"]),
+                frozenset((i, kind, _d(fecha)) for i, kind, fecha in detail["documents"]),
+            )
         return reviews
 
     @staticmethod
